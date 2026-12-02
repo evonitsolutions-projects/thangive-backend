@@ -6,6 +6,8 @@ import paginationQuery from '../../helper/paginationQuery.js';
 import commonFunction from '../../helper/commonFunction.js';
 import ownership from '../../helper/ownership.js';
 import withTransaction from '../../helper/withTransaction.js';
+import verificationResetHelper from '../../helper/verificationReset.js';
+import kycHelper from '../../helper/kycHelper.js';
 
 // P3b: matches the same local-helper pattern already used in refundController.js
 // (CustomErrorHandler has no 403 static of its own).
@@ -1044,10 +1046,45 @@ const userController = {
                 dataObj.created_at = new Date();
             }
             const isUpdate = !!dataObj.doc_id;
+
+            // Phase 9: Check if KYC is locked (active orders exist)
+            // Allow edits only if status is REJECTED (correction flow)
+            if (dataObj.document_name === 'PAN' && isUpdate) {
+                const isLocked = await kycHelper.isKYCLocked(dataObj.user_id, next);
+                if (isLocked) {
+                    // Get current status to allow REJECTED corrections
+                    const currentQuery = `SELECT pan_verification_status FROM user_documents WHERE doc_id = ${dataObj.doc_id} LIMIT 1`;
+                    const current = await getData(currentQuery, next);
+                    const currentStatus = current[0]?.pan_verification_status || 'PENDING';
+
+                    if (currentStatus !== 'REJECTED') {
+                        return next(forbidden('Cannot edit PAN while active orders exist. Only REJECTED status can be corrected.'));
+                    }
+                }
+            }
+
+            // Phase 8: Check if PAN changed before updating
+            let shouldResetPAN = false;
+            if (dataObj.document_name === 'PAN' && isUpdate) {
+                shouldResetPAN = await verificationResetHelper.hasPANChanged(dataObj.doc_id, dataObj, next);
+            }
+
             const result = await insertData(query, dataObj, next);
 
             if (result.insertId) {
                 dataObj.doc_id = result.insertId;
+            }
+
+            // Phase 8: Auto-reset PAN verification only if changes detected
+            // Actor derived from authenticated identity (JWT token), not untrusted request fields
+            if (shouldResetPAN) {
+                await verificationResetHelper.resetPANVerification(
+                    dataObj.doc_id,
+                    dataObj.user_id,
+                    req.user._id,
+                    'PAN document updated',
+                    next
+                );
             }
 
             return res.json({
@@ -1147,10 +1184,60 @@ const userController = {
             }
 
             const isUpdate = !!dataObj.bank_id;
+
+            // Phase 9: Check if this specific bank_id is linked to active orders
+            // Allow edits only if status is REJECTED (correction flow)
+            if (isUpdate) {
+                // Check if this bank_id is used by any active orders for this user
+                const bankOrderQuery = `
+                    SELECT COUNT(*) as count
+                    FROM order_transactions
+                    WHERE user_id = ${dataObj.user_id}
+                      AND bank_id = ${dataObj.bank_id}
+                      AND NOT (rm_status IN ('REJECTED', 'CANCEL')
+                               AND am_status IN ('REJECTED', 'CANCEL')
+                               AND st_status IN ('REJECTED', 'CANCEL'))
+                      AND NOT (cancellation_status = 'COMPLETED')
+                    LIMIT 1
+                `;
+                const bankOrderResult = await getData(bankOrderQuery, next);
+                const isLocked = bankOrderResult[0]?.count > 0;
+
+                if (isLocked) {
+                    // Get current status to allow REJECTED corrections
+                    const currentQuery = `SELECT bank_verification_status FROM user_bank_details WHERE bank_id = ${dataObj.bank_id} LIMIT 1`;
+                    const current = await getData(currentQuery, next);
+                    const currentStatus = current[0]?.bank_verification_status || 'PENDING';
+
+                    if (currentStatus !== 'REJECTED') {
+                        return next(forbidden('Cannot edit bank details while active orders exist. Only REJECTED status can be corrected.'));
+                    }
+                }
+            }
+
+            // Phase 8: Check if bank details changed before updating
+            let shouldResetBank = false;
+            if (isUpdate) {
+                shouldResetBank = await verificationResetHelper.hasBankChanged(dataObj.bank_id, dataObj, next);
+            }
+
             const result = await insertData(query, dataObj, next);
 
             if (!isUpdate && result.insertId) {
                 dataObj.bank_id = result.insertId;
+            }
+
+            // Phase 8: Auto-reset bank verification only if changes detected
+            // Actor derived from authenticated identity (JWT token), not untrusted request fields
+            // Transaction: insertData wrapper ensures data update + reset + history are atomic
+            if (shouldResetBank) {
+                await verificationResetHelper.resetBankVerification(
+                    dataObj.bank_id,
+                    dataObj.user_id,
+                    req.user._id,
+                    'Bank account details updated',
+                    next
+                );
             }
 
             return res.json({

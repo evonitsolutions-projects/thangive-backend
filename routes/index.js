@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -68,6 +68,10 @@ router.get('/orderStatement', auth, transactionController.getOrderStatement);
 // Payment APIS
 router.post('/addPaymentDetails', auth, imageUpload, transactionController.addUpdatePayment);
 router.get('/paymentDetails', auth, transactionController.getPayment);
+
+// KYC Status APIS (Phase 9: get KYC verification status and lock status)
+router.get('/getKYCStatus', auth, transactionController.getKYCStatus);
+router.get('/isKYCLocked', auth, transactionController.isKYCLocked);
 
 // Refund & Cancellation APIS (BUY orders only; role is checked inside from the users table)
 router.post('/refundRequest', auth, forms, refundController.raiseRefundRequest);
@@ -247,5 +251,18 @@ router.post('/updateFranchiseAgreement', auth,imageUpload, partnerController.upd
 router.post('/createPartnerAdmin', auth, imageUpload, partnerController.createPartnerAdmin);
 router.post('/verifyPartnerBank', auth, forms, partnerController.verifyPartnerBank);
 router.post('/PartnerKycUpdate', auth, imageUpload, partnerController.PartnerKycUpdate);
+
+// PAN Verification (Phase 5) — AM verifies/rejects customer PANs
+router.post('/verifyPAN', auth, forms1, panVerificationController.verifyPAN);
+router.get('/getPANVerificationStatus', auth, panVerificationController.getPANVerificationStatus);
+router.get('/getPANVerificationHistory', auth, panVerificationController.getPANVerificationHistory);
+
+// Bank Account Verification (Phase 6) — AM verifies/rejects customer bank accounts
+router.post('/verifyBank', auth, forms1, bankVerificationController.verifyBank);
+router.get('/getBankVerificationStatus', auth, bankVerificationController.getBankVerificationStatus);
+router.get('/getBankVerificationHistory', auth, bankVerificationController.getBankVerificationHistory);
+
+// Bank Account Soft Delete (Phase 7) — RM deletes their client's inactive bank accounts
+router.post('/deleteBank', auth, forms, bankVerificationController.deleteBank);
 
 export default router;

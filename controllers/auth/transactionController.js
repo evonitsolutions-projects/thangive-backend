@@ -6,6 +6,7 @@ import commonFunction from '../../helper/commonFunction.js';
 import refundHelper from '../../helper/refundHelper.js';
 import ownership from '../../helper/ownership.js';
 import completionHook from '../../helper/completionHook.js';
+import kycHelper from '../../helper/kycHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -554,6 +555,20 @@ const transactionController = {
                     updatedObject.remark = dataObj.remark;
                 }
                 updatedObject.st_status = dataObj.status;
+
+                // Phase 10: KYC check for ST completion (BUY orders)
+                if (dataObj.status === 'COMPLETED') {
+                    const orderCheckQuery = `SELECT transaction_type FROM order_transactions WHERE order_id = ${dataObj.order_id} LIMIT 1`;
+                    const orderCheck = await getData(orderCheckQuery, next);
+                    if (orderCheck?.[0]?.transaction_type === 'BUY') {
+                        const kycData = await kycHelper.getKYCStatus(dataObj.user_id, next);
+                        if (kycData && kycData.overallStatus !== 'VERIFIED') {
+                            return next(CustomErrorHandler.badRequest(
+                                'Customer KYC must be VERIFIED before completing share transfer.'
+                            ));
+                        }
+                    }
+                }
             }
 
             const query = `
@@ -933,7 +948,17 @@ const transactionController = {
                     /* Amount paid by AM (sum of AM-verified payments) */
                     COALESCE(am_payment_sum.total_paid_am, 0) AS amount_paid_am,
                     /* Outstanding balance (Deal Value - Amount Paid by AM) */
-                    (ot.price_per_share * ot.quantity) - COALESCE(am_payment_sum.total_paid_am, 0) AS outstanding_balance
+                    (ot.price_per_share * ot.quantity) - COALESCE(am_payment_sum.total_paid_am, 0) AS outstanding_balance,
+                    /* Phase 9: Overall KYC status (VERIFIED if PAN+all banks verified, REJECTED if any rejected, PENDING otherwise) */
+                    CASE
+                        WHEN COALESCE(pan_status.pan_verification_status, 'PENDING') = 'REJECTED' THEN 'REJECTED'
+                        WHEN COALESCE(bank_counts.has_rejected_bank, 0) = 1 THEN 'REJECTED'
+                        WHEN COALESCE(pan_status.pan_verification_status, 'PENDING') = 'VERIFIED'
+                             AND COALESCE(bank_counts.total_banks, 0) > 0
+                             AND COALESCE(bank_counts.verified_banks, 0) = COALESCE(bank_counts.total_banks, 0)
+                        THEN 'VERIFIED'
+                        ELSE 'PENDING'
+                    END AS kyc_status_overall
                 FROM order_transactions ot
                 JOIN stock_details st
                     ON ot.stock_details_id = st.stock_details_id
@@ -992,6 +1017,31 @@ const transactionController = {
                     GROUP BY order_id
                 ) am_payment_sum
                     ON am_payment_sum.order_id = ot.order_id
+                /* Phase 9: PAN verification status (per user, not global) */
+                LEFT JOIN (
+                    SELECT user_id, pan_verification_status
+                    FROM user_documents ud1
+                    WHERE document_name = 'PAN' AND is_deleted = 0
+                    AND doc_id = (
+                        SELECT MAX(doc_id) FROM user_documents ud2
+                        WHERE ud2.user_id = ud1.user_id
+                        AND ud2.document_name = 'PAN'
+                        AND ud2.is_deleted = 0
+                    )
+                ) pan_status
+                    ON pan_status.user_id = ot.user_id
+                /* Phase 9: Bank verification counts per user (aggregated) */
+                LEFT JOIN (
+                    SELECT
+                        user_id,
+                        COUNT(DISTINCT bank_id) AS total_banks,
+                        COUNT(DISTINCT CASE WHEN bank_verification_status = 'VERIFIED' THEN bank_id END) AS verified_banks,
+                        CASE WHEN COUNT(DISTINCT CASE WHEN bank_verification_status = 'REJECTED' THEN bank_id END) > 0 THEN 1 ELSE 0 END AS has_rejected_bank
+                    FROM user_bank_details
+                    WHERE is_deleted = 0
+                    GROUP BY user_id
+                ) bank_counts
+                    ON bank_counts.user_id = ot.user_id
                 WHERE 1
             `;
 
@@ -1381,9 +1431,10 @@ const transactionController = {
                 ot.am_datetime,
                 ot.refund_status,
                 ot.cancellation_status,
+                ot.addedPartnerID,
                 CONCAT(
                     rm.first_name, ' ',
-                    IFNULL(rm.middle_name, ''), 
+                    IFNULL(rm.middle_name, ''),
                     IF(rm.middle_name IS NOT NULL AND rm.middle_name != '', ' ', ''),
                     rm.last_name
                 ) AS rmName,
@@ -1419,6 +1470,19 @@ const transactionController = {
 
             const userId = orderData[0].user_id;
 
+            /* ------------------ KYC document access ------------------ */
+            // File paths go only to staff, the order's partner or the customer. The open
+            // /orderDetails route has no req.user, so it never receives them.
+            const actor = req.user ? await ownership.getActor(req.user._id, next) : null;
+            const canViewKycFiles = !!actor && (
+                ['RM', 'AM', 'ST', 'ADMIN', 'SM'].includes(actor.user_type) ||
+                (actor.user_type === 'PARTNER' && Number(orderData[0].addedPartnerID) === Number(actor.user_id)) ||
+                Number(actor.user_id) === Number(userId)
+            );
+            const documentPathSql = canViewKycFiles
+                ? `IF(IFNULL(d.is_deleted, 0) = 0, d.document_path, NULL)`
+                : 'NULL';
+
             /* ------------------ Client Details ------------------ */
             const clientQuery = `
                 SELECT 
@@ -1435,8 +1499,15 @@ const transactionController = {
                 u.phone_number,
                 JSON_ARRAYAGG(
                     JSON_OBJECT(
+                        'doc_id', d.doc_id,
                         'document_name', d.document_name,
-                        'document_number', d.document_number
+                        'document_number', d.document_number,
+                        'document_path', ${documentPathSql},
+                        'pan_verification_status', d.pan_verification_status,
+                        'pan_verified_by', d.pan_verified_by,
+                        'pan_verified_at', d.pan_verified_at,
+                        'pan_rejection_reason', d.pan_rejection_reason,
+                        'pan_verified_by_name', (SELECT CONCAT(u2.first_name, ' ', u2.last_name) FROM users u2 WHERE u2.user_id = d.pan_verified_by)
                     )
                 ) AS documents
             FROM users u
@@ -1467,9 +1538,9 @@ const transactionController = {
             `;
             const brokerData = await getData(brokerQuery, next);
 
-            /* ------------------ Bank Details ------------------ */
+            /* ------------------ Bank Details with Verification Status (Phase 6) ------------------ */
             const bankQuery = `
-                SELECT 
+                SELECT
                     bank_id,
                     bank_name,
                     account_type,
@@ -1477,7 +1548,12 @@ const transactionController = {
                     ifsc_code,
                     branch,
                     statement,
-                    doc_pass
+                    doc_pass,
+                    bank_verification_status,
+                    bank_verified_by,
+                    bank_verified_at,
+                    bank_rejection_reason,
+                    (SELECT CONCAT(u.first_name, ' ', u.last_name) FROM users u WHERE u.user_id = bank_verified_by) AS bank_verified_by_name
                 FROM user_bank_details
                 WHERE is_deleted = 0
                   AND user_id = ${userId}
@@ -1490,6 +1566,22 @@ const transactionController = {
             const paymentData = await getData(paymentQuery, next);
             const refundDetails = await refundHelper.getDetails(req.query.order_id, next);
 
+            /* ------------------ Snapshot Data (Phase 4) ------------------- */
+            // Fetch snapshot if it exists. Apply same authorization as KYC files:
+            // only staff, order owner (customer or partner), and assigned RM can see it.
+            const snapshotQuery = `
+                SELECT
+                    snapshot_id, order_id, captured_at,
+                    client_name, client_email, client_phone, pan_number,
+                    demat_client_name, dp_name, dp_id, demat_client_id,
+                    security_name, isin_no,
+                    bank_name, bank_account_no, bank_ifsc, bank_branch, bank_account_type,
+                    source_pan_doc_id, source_cmr_id, source_broker_id, source_bank_id
+                FROM order_document_snapshots
+                WHERE order_id = ${req.query.order_id}
+            `;
+            const snapshotData = canViewKycFiles ? await getData(snapshotQuery, next) : null;
+
             return res.json({
                 message: 'success',
                 records: 1,
@@ -1499,7 +1591,8 @@ const transactionController = {
                     bankDetails: bankData ?? {},
                     paymentDetails: paymentData ?? [],
                     refundDetails: refundDetails ?? null,
-                    orderDetails: orderData[0]
+                    orderDetails: orderData[0],
+                    snapshot: snapshotData?.[0] ?? null
                 }
             });
 
@@ -1864,6 +1957,42 @@ const transactionController = {
                 return next(CustomErrorHandler.badRequest(
                     "Refund process is active or completed for this order. Payments cannot be changed."
                 ));
+            }
+
+            /* Phase 10: KYC VERIFICATION REQUIRED FOR AM CONFIRMATION/COMPLETION
+               - Block AM RECEVIED confirmation if KYC incomplete (BUY + SELL)
+               - Block SELL AM Add Payment if KYC incomplete
+               - RM payment entry has NO restriction (workflow unchanged)
+               - NOT_RECEIVED payments allowed (no KYC requirement) */
+            if (dataObj.status === 'RECEVIED' && dataObj.employee_type === 'AM') {
+                // AM confirming payment - check KYC (BUY and SELL)
+                const userQuery = `SELECT user_id FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} LIMIT 1`;
+                const userRows = await getData(userQuery, next);
+                const userId = userRows?.[0]?.user_id;
+
+                if (userId) {
+                    const kycData = await kycHelper.getKYCStatus(userId, next);
+                    if (kycData && kycData.overallStatus !== 'VERIFIED') {
+                        return next(CustomErrorHandler.badRequest(
+                            'KYC_INCOMPLETE'
+                        ));
+                    }
+                }
+            } else if (dataObj.employee_type === 'AM' && dataObj.transaction_type === 'SELL' && dataObj.status === 'RECEVIED') {
+                // SELL AM Add/Update Payment with RECEVIED status - check KYC
+                // Covers both INSERT (!payment_id) and UPDATE (payment_id exists)
+                const userQuery = `SELECT user_id FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} LIMIT 1`;
+                const userRows = await getData(userQuery, next);
+                const userId = userRows?.[0]?.user_id;
+
+                if (userId) {
+                    const kycData = await kycHelper.getKYCStatus(userId, next);
+                    if (kycData && kycData.overallStatus !== 'VERIFIED') {
+                        return next(CustomErrorHandler.badRequest(
+                            'KYC_INCOMPLETE'
+                        ));
+                    }
+                }
             }
 
             /* ------------------ NOT_RECEIVED GUARDS (BUY + AM only) ------------------ */
@@ -2650,6 +2779,158 @@ const transactionController = {
                 data
             });
 
+        } catch (err) {
+            next(err);
+        }
+    },
+
+    // Phase 9: Get KYC verification status and counts
+    async getKYCStatus(req, res, next) {
+        try {
+            const { user_id } = req.query;
+
+            const userSchema = Joi.object({
+                user_id: Joi.number().integer().required()
+            });
+
+            const { error, value } = userSchema.validate({ user_id });
+            if (error) {
+                return res.status(422).json({ status: false, message: error.details[0].message });
+            }
+
+            // Phase 9: Access control - fetch role from DB (token only has _id)
+            const actorId = req.user._id;
+            const targetUser = value.user_id;
+            const actorData = await refundHelper.getActor(actorId, next);
+            if (!actorData) {
+                return res.status(401).json({ status: false, message: 'Actor not found' });
+            }
+            const actorRole = actorData.user_type;
+
+            if (actorRole !== 'AM' && actorRole !== 'ADMIN') {
+                // For customer/RM/ST/others: check if target is own account or authorized via order
+                if (actorId !== targetUser) {
+                    if (actorRole === 'RM' || actorRole === 'ST') {
+                        // RM/ST can see KYC for customers in orders they own or manage
+                        const ownershipQuery = `
+                            SELECT ot.user_id
+                            FROM order_transactions ot
+                            WHERE ot.user_id = ${targetUser}
+                            AND (
+                                ot.owner_rm_id = ${actorId}
+                                OR (SELECT u.assign_to FROM users u WHERE u.user_id = ${targetUser}) = ${actorId}
+                            )
+                            LIMIT 1
+                        `;
+                        const isOwner = await getData(ownershipQuery, next);
+                        if (!isOwner || isOwner.length === 0) {
+                            return res.status(403).json({ status: false, message: 'Access denied' });
+                        }
+                    } else {
+                        return res.status(403).json({ status: false, message: 'Access denied' });
+                    }
+                }
+            }
+
+            const kycData = await kycHelper.getKYCStatus(value.user_id, next);
+
+            if (!kycData) {
+                return res.status(500).json({ status: false, message: 'Failed to fetch KYC status' });
+            }
+
+            // Mask sensitive bank details for non-owner actors
+            if (actorId !== targetUser && actorRole === 'RM') {
+                kycData.banks = kycData.banks.map(b => ({
+                    ...b,
+                    account_no: '••••' + (b.account_no?.slice(-4) || ''),
+                    statement: null,
+                    doc_pass: null
+                }));
+            }
+
+            return res.json({
+                status: true,
+                message: 'KYC status fetched',
+                data: kycData
+            });
+        } catch (err) {
+            next(err);
+        }
+    },
+
+    // Phase 9: Check if KYC is locked due to active orders
+    async isKYCLocked(req, res, next) {
+        try {
+            const { user_id } = req.query;
+
+            const userSchema = Joi.object({
+                user_id: Joi.number().integer().required()
+            });
+
+            const { error, value } = userSchema.validate({ user_id });
+            if (error) {
+                return res.status(422).json({ status: false, message: error.details[0].message });
+            }
+
+            // Phase 9: Access control - same as getKYCStatus (fetch role from DB)
+            const actorId = req.user._id;
+            const targetUser = value.user_id;
+            const actorData = await refundHelper.getActor(actorId, next);
+            if (!actorData) {
+                return res.status(401).json({ status: false, message: 'Actor not found' });
+            }
+            const actorRole = actorData.user_type;
+
+            if (actorRole !== 'AM' && actorRole !== 'ADMIN') {
+                if (actorId !== targetUser) {
+                    if (actorRole === 'RM' || actorRole === 'ST') {
+                        const ownershipQuery = `
+                            SELECT ot.user_id
+                            FROM order_transactions ot
+                            WHERE ot.user_id = ${targetUser}
+                            AND (
+                                ot.owner_rm_id = ${actorId}
+                                OR (SELECT u.assign_to FROM users u WHERE u.user_id = ${targetUser}) = ${actorId}
+                            )
+                            LIMIT 1
+                        `;
+                        const isOwner = await getData(ownershipQuery, next);
+                        if (!isOwner || isOwner.length === 0) {
+                            return res.status(403).json({ status: false, message: 'Access denied' });
+                        }
+                    } else {
+                        return res.status(403).json({ status: false, message: 'Access denied' });
+                    }
+                }
+            }
+
+            // Phase 9: Check if this specific bank_id is used by active orders
+            // If bank_id is not provided or is 0, check all active orders (old logic); otherwise check specific bank
+            let isLocked = false;
+            if (value.bank_id) {
+                const bankOrderQuery = `
+                    SELECT COUNT(*) as count
+                    FROM order_transactions
+                    WHERE user_id = ${value.user_id}
+                      AND bank_id = ${value.bank_id}
+                      AND NOT (rm_status IN ('REJECTED', 'CANCEL')
+                               AND am_status IN ('REJECTED', 'CANCEL')
+                               AND st_status IN ('REJECTED', 'CANCEL'))
+                      AND NOT (cancellation_status = 'COMPLETED')
+                    LIMIT 1
+                `;
+                const bankOrderResult = await getData(bankOrderQuery, next);
+                isLocked = bankOrderResult[0]?.count > 0;
+            } else {
+                // Fallback: check if ANY active order exists (when bank_id not provided)
+                isLocked = await kycHelper.isKYCLocked(value.user_id, next);
+            }
+
+            return res.json({
+                status: true,
+                message: 'KYC lock status checked',
+                data: { isLocked }
+            });
         } catch (err) {
             next(err);
         }

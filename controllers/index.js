@@ -17,3 +17,5 @@ export { default as partnerDashboardController } from './auth/partnerDashboardCo
 export { default as accountsDashboardController } from './auth/accountsDashboardController.js'
 export { default as reportsController } from './auth/reportsController.js'
 export { default as partnerReportsController } from './auth/partnerReportsController.js'
+export { default as panVerificationController } from './auth/panVerificationController.js'
+export { default as bankVerificationController } from './auth/bankVerificationController.js'
