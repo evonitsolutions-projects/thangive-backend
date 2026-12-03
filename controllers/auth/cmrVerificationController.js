@@ -52,7 +52,7 @@ const cmrVerificationController = {
 
             // Validate required fields: client_id cannot be null
             if (!cmr.client_id) {
-                return next(CustomErrorHandler.conflict('CMR client_id is missing or invalid'));
+                return next(CustomErrorHandler.alreadyExist('CMR client_id is missing or invalid'));
             }
 
             // Prepare rejection reason: null for VERIFIED, validated string for REJECTED
@@ -244,7 +244,7 @@ const cmrVerificationController = {
 
             // Check if already deleted
             if (cmrData[0].is_deleted) {
-                return next(CustomErrorHandler.conflict('CMR account already deleted'));
+                return next(CustomErrorHandler.alreadyExist('CMR account already deleted'));
             }
 
             // Phase 7: Prevent deletion if CMR is referenced by active orders
@@ -256,7 +256,7 @@ const cmrVerificationController = {
             );
 
             if (!deleteCheck.allowed) {
-                return next(CustomErrorHandler.conflict(deleteCheck.reason));
+                return next(CustomErrorHandler.alreadyExist(deleteCheck.reason));
             }
 
             // Soft delete

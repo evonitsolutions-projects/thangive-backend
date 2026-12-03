@@ -218,7 +218,7 @@ const bankVerificationController = {
 
             // Check if already deleted
             if (bankData[0].is_deleted) {
-                return next(CustomErrorHandler.conflict('Bank account already deleted'));
+                return next(CustomErrorHandler.alreadyExist('Bank account already deleted'));
             }
 
             // Prevent deletion if bank is referenced by active orders
@@ -234,7 +234,7 @@ const bankVerificationController = {
             `;
             const activeOrders = await getData(activeOrderQuery, next);
             if (activeOrders[0]?.count > 0) {
-                return next(CustomErrorHandler.conflict(
+                return next(CustomErrorHandler.alreadyExist(
                     `Cannot delete bank: ${activeOrders[0].count} active order(s) reference this account`
                 ));
             }

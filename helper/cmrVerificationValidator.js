@@ -68,7 +68,7 @@ const cmrVerificationValidator = {
      * Create CMR error response for API
      */
     createCMRError(validationResult) {
-        return CustomErrorHandler.conflict(validationResult.reason);
+        return CustomErrorHandler.alreadyExist(validationResult.reason);
     },
 
     /**
