@@ -9,6 +9,7 @@ import completionHook from '../../helper/completionHook.js';
 import kycHelper from '../../helper/kycHelper.js';
 import cmrStatusCalculator from '../../helper/cmrStatusCalculator.js';
 import cmrVerificationValidator from '../../helper/cmrVerificationValidator.js';
+import duplicateOrderHelper from '../../helper/duplicateOrderHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -69,6 +70,34 @@ const transactionController = {
             /* ------------------ Validate ------------------ */
             const { error } = orderSchema.validate(dataObj);
             if (error) return next(error);
+
+            /* ------------------ Duplicate Active Order Check (INSERT only) ------------------
+             * Prevent multiple active orders for the same user, stock, and transaction type
+             * BUY and SELL are checked independently (each blocks its own type)
+             *
+             * Active order = order that can still receive actions (not fully terminal)
+             * Blocked if: not all stages COMPLETED with refund/cancellation done, or
+             *             not fully REJECTED, not fully CANCEL, not fully refunded
+             *
+             * Does NOT block if: all three stages COMPLETED + refund NONE + cancellation NONE,
+             *                      or fully REJECTED, or fully CANCEL, or fully refunded+cancelled
+             */
+            if (!dataObj.order_id) {
+                const activeOrder = await duplicateOrderHelper.checkActiveOrderExists(
+                    dataObj.user_id,
+                    dataObj.stock_details_id,
+                    dataObj.transaction_type,
+                    next
+                );
+
+                if (activeOrder.exists) {
+                    const message = dataObj.transaction_type === 'BUY'
+                        ? 'An active BUY order is already running for this stock. Please complete or close the existing order before placing a new BUY order.'
+                        : 'An active SELL order is already running for this stock. Please complete or close the existing order before placing a new SELL order.';
+                    // CustomErrorHandler.alreadyExist returns HTTP 409 (Conflict)
+                    return next(CustomErrorHandler.alreadyExist(message));
+                }
+            }
 
             /* ------------------ Ownership resolution (INSERT only) ------------------
              * For a new order, resolve owner_rm_id + origin_type + origin_lead_* here.
