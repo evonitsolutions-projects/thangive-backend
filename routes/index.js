@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -264,5 +264,16 @@ router.get('/getBankVerificationHistory', auth, bankVerificationController.getBa
 
 // Bank Account Soft Delete (Phase 7) — RM deletes their client's inactive bank accounts
 router.post('/deleteBank', auth, forms, bankVerificationController.deleteBank);
+
+// CMR (Demat) Account Verification (Phase 3) — ST verifies/rejects customer CMR accounts
+router.post('/verifyCMR', auth, forms1, cmrVerificationController.verifyCMR);
+router.get('/getCMRVerificationStatus', auth, cmrVerificationController.getCMRVerificationStatus);
+router.get('/getCMRVerificationHistory', auth, cmrVerificationController.getCMRVerificationHistory);
+
+// CMR Account Soft Delete (Phase 5) — RM deletes their client's inactive CMR accounts
+router.post('/deleteCMR', auth, forms, cmrVerificationController.deleteCMR);
+
+// CMR Details Modal (Phase 8) — ST views CMR status and details for share transfer
+router.get('/cmrDetails', auth, cmrDetailsController.getCMRDetails);
 
 export default router;

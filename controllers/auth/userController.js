@@ -8,6 +8,7 @@ import ownership from '../../helper/ownership.js';
 import withTransaction from '../../helper/withTransaction.js';
 import verificationResetHelper from '../../helper/verificationReset.js';
 import kycHelper from '../../helper/kycHelper.js';
+import cmrLockingHelper from '../../helper/cmrLockingHelper.js';
 
 // P3b: matches the same local-helper pattern already used in refundController.js
 // (CustomErrorHandler has no 403 static of its own).
@@ -1296,6 +1297,37 @@ const userController = {
                 return next(error);
             }
 
+            /* ------------------ Phase 7: CMR Locking Check (edit only) ------------------ */
+            if (!!dataObj.cmr_id) {
+                // Fetch current CMR to check verification status and actor role
+                const currentCMRQuery = `
+                    SELECT cmr_verification_status FROM user_cmr_details
+                    WHERE cmr_id = ${dataObj.cmr_id} LIMIT 1
+                `;
+                const currentCMR = await getData(currentCMRQuery, next);
+                if (!currentCMR.length) {
+                    return next(CustomErrorHandler.notFound('CMR not found'));
+                }
+
+                // Get actor role from JWT token
+                const actor = await ownership.getActor(req.user._id, next);
+                const actorRole = actor?.user_type || 'unknown';
+
+                // Check if edit is allowed
+                const editCheck = await cmrLockingHelper.canEditCMR(
+                    dataObj.cmr_id,
+                    dataObj.user_id,
+                    dataObj.broker_id,
+                    currentCMR[0].cmr_verification_status,
+                    actorRole,
+                    next
+                );
+
+                if (!editCheck.allowed) {
+                    return next(new CustomErrorHandler(409, editCheck.reason));
+                }
+            }
+
             /* ------------------ Duplicate CMR Check ------------------ */
             let condition = '';
             if (dataObj.cmr_id) {
@@ -1319,9 +1351,16 @@ const userController = {
                 );
             }
 
+            /* ------------------ Phase 6: Check if CMR changed (for updates) ------------------ */
+            const isUpdate = !!dataObj.cmr_id;
+            let shouldResetCMR = false;
+            if (isUpdate) {
+                shouldResetCMR = await verificationResetHelper.hasCMRChanged(dataObj.cmr_id, dataObj, next);
+            }
+
             /* ------------------ Insert / Update ------------------ */
             let query = '';
-            if (dataObj.cmr_id) {
+            if (isUpdate) {
                 query = `UPDATE user_cmr_details SET ? WHERE cmr_id = ${dataObj.cmr_id}`;
                 dataObj.updated_on = new Date();
             } else {
@@ -1335,8 +1374,22 @@ const userController = {
                 dataObj.cmr_id = result.insertId;
             }
 
+            /* ------------------ Phase 6: Auto-reset CMR verification only if changes detected ------------------ */
+            if (shouldResetCMR) {
+                // Actor derived from authenticated identity (JWT token)
+                const actor = await ownership.getActor(req.user._id, next);
+                await verificationResetHelper.resetCMRVerification(
+                    dataObj.cmr_id,
+                    dataObj.user_id,
+                    req.user._id,
+                    actor?.user_type || 'unknown',
+                    'CMR details updated',
+                    next
+                );
+            }
+
             const getQuery = `
-                SELECT 
+                SELECT
                     c.*,
                     b.broker_name
                 FROM user_cmr_details c
@@ -1345,7 +1398,6 @@ const userController = {
             `;
 
             const latestData = await getData(getQuery, next);
-            const isUpdate = !!req.body.cmr_id;
             return res.json({
                 success: true,
                 message: isUpdate
