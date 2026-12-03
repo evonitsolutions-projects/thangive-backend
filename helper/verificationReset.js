@@ -122,6 +122,76 @@ const verificationResetHelper = {
             console.error('Error resetting bank verification:', err);
             return false;
         }
+    },
+
+    // Phase 6: Check if CMR details changed (broker_id, client_id, client_name, cmr_document, cmr_password)
+    async hasCMRChanged(cmr_id, newData, next) {
+        const query = `
+            SELECT broker_id, client_id, client_name, cmr_document, cmr_password
+            FROM user_cmr_details
+            WHERE cmr_id = ${cmr_id}
+        `;
+        const old = await getData(query, next);
+        if (!old.length) return false;
+
+        return old[0].broker_id != newData.broker_id ||
+               old[0].client_id !== newData.client_id ||
+               old[0].client_name !== newData.client_name ||
+               old[0].cmr_document !== newData.cmr_document ||
+               old[0].cmr_password !== newData.cmr_password;
+    },
+
+    // Phase 6: Reset CMR verification (called within transaction)
+    // Only resets if changes detected; records actor in history
+    async resetCMRVerification(cmr_id, user_id, actor_id, actor_role, reason, next) {
+        try {
+            const currentQuery = `
+                SELECT cmr_id, broker_id, broker_id as broker_name, client_id, cmr_verification_status
+                FROM user_cmr_details
+                WHERE cmr_id = ${cmr_id} AND user_id = ${user_id}
+            `;
+            const current = await getData(currentQuery, next);
+            if (!current.length || current[0].cmr_verification_status === 'PENDING') {
+                return false;
+            }
+
+            const oldStatus = current[0].cmr_verification_status;
+
+            // Get broker name for history
+            const brokerQuery = `
+                SELECT broker_name FROM broker WHERE broker_id = ${current[0].broker_id}
+            `;
+            const brokerData = await getData(brokerQuery, next);
+            const brokerName = brokerData?.length ? brokerData[0].broker_name : '';
+
+            const resetQuery = `
+                UPDATE user_cmr_details
+                SET cmr_verification_status = 'PENDING',
+                    cmr_verified_by = NULL,
+                    cmr_verified_at = NULL,
+                    cmr_rejection_reason = NULL
+                WHERE cmr_id = ${cmr_id}
+            `;
+            await insertData(resetQuery, {}, next);
+
+            const historyQuery = `
+                INSERT INTO user_cmr_verification_history
+                (cmr_id, user_id, broker_id, broker_name, client_id, old_status, new_status,
+                 actor_id, actor_role, action_type, rejection_reason, action_note, created_at)
+                VALUES (
+                    ${cmr_id}, ${user_id}, ${current[0].broker_id}, '${brokerName.replace(/'/g, "''")}',
+                    '${current[0].client_id.replace(/'/g, "''")}', '${oldStatus}', 'PENDING',
+                    ${actor_id}, '${actor_role}', 'edit',
+                    NULL,
+                    '${reason.replace(/'/g, "''")}', NOW()
+                )
+            `;
+            await insertData(historyQuery, {}, next);
+            return true;
+        } catch (err) {
+            console.error('Error resetting CMR verification:', err);
+            return false;
+        }
     }
 };
 

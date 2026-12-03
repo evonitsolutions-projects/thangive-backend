@@ -7,6 +7,8 @@ import refundHelper from '../../helper/refundHelper.js';
 import ownership from '../../helper/ownership.js';
 import completionHook from '../../helper/completionHook.js';
 import kycHelper from '../../helper/kycHelper.js';
+import cmrStatusCalculator from '../../helper/cmrStatusCalculator.js';
+import cmrVerificationValidator from '../../helper/cmrVerificationValidator.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -555,6 +557,14 @@ const transactionController = {
                     updatedObject.remark = dataObj.remark;
                 }
                 updatedObject.st_status = dataObj.status;
+
+                // Phase 9: CMR verification check for ST completion (BUY and SELL orders)
+                if (dataObj.status === 'COMPLETED') {
+                    const cmrValidation = await cmrVerificationValidator.validateCMRForSTCompletion(dataObj.user_id, next);
+                    if (!cmrValidation.allowed) {
+                        return next(cmrVerificationValidator.createCMRError(cmrValidation));
+                    }
+                }
 
                 // Phase 10: KYC check for ST completion (BUY orders)
                 if (dataObj.status === 'COMPLETED') {
@@ -1308,13 +1318,35 @@ const transactionController = {
             /* ------------------ Fetch Data ------------------ */
             const data = await getData(query, next);
 
+            /* Phase 8: Add CMR status to each order (for ST share transfer listing) */
+            const enrichedData = await Promise.all(
+                data.map(async (order) => {
+                    try {
+                        const cmrStatus = await cmrStatusCalculator.calculateOverallStatus(order.user_id, next);
+                        return {
+                            ...order,
+                            cmr_verification_status: cmrStatus.status,
+                            cmr_status_summary: {
+                                status: cmrStatus.status,
+                                active_count: cmrStatus.activeCount,
+                                rejected_count: cmrStatus.rejectedCount,
+                                verified_count: cmrStatus.verifiedCount
+                            }
+                        };
+                    } catch (err) {
+                        // Fallback: return order without CMR status
+                        return { ...order, cmr_verification_status: 'PENDING' };
+                    }
+                })
+            );
+
             return res.json({
                 message: 'success',
-                total_records: page.total_rec ?? data.length,
+                total_records: page.total_rec ?? enrichedData.length,
                 number_of_pages: page.number_of_pages || 1,
                 currentPage: page.currentPage || 1,
-                records: data.length,
-                data
+                records: enrichedData.length,
+                data: enrichedData
             });
 
         } catch (err) {
@@ -1518,9 +1550,10 @@ const transactionController = {
             `;
             const clientData = await getData(clientQuery, next);
 
-            /* ------------------ Broker Details ------------------ */
+            /* ------------------ Broker Details with CMR Verification Status (Phase 8) ------------------ */
             const brokerQuery = `
-                SELECT 
+                SELECT
+                    cmr.cmr_id,
                     cmr.broker_custom_id,
                     cmr.client_name,
                     br.broker_name,
@@ -1529,9 +1562,14 @@ const transactionController = {
                     br.broker_email,
                     br.broker_contact,
                     cmr.cmr_document,
-                    cmr.cmr_password
+                    cmr.cmr_password,
+                    cmr.cmr_verification_status,
+                    cmr.cmr_verified_by,
+                    cmr.cmr_verified_at,
+                    cmr.cmr_rejection_reason,
+                    (SELECT CONCAT(u.first_name, ' ', u.last_name) FROM users u WHERE u.user_id = cmr.cmr_verified_by) AS cmr_verified_by_name
                 FROM broker br
-                JOIN user_cmr_details cmr 
+                JOIN user_cmr_details cmr
                     ON cmr.broker_id = br.broker_id
                 WHERE br.is_deleted = 0
                   AND cmr.user_id = ${userId}
