@@ -5,6 +5,7 @@ import md5 from 'md5';
 import paginationQuery from '../../helper/paginationQuery.js';
 import commonFunction from '../../helper/commonFunction.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { partnerPriceError } from '../../helper/partnerPriceRule.js';
 
 /* ---------- Prospect document passwords: who may read / write them ---------- */
 const PROSPECT_PASSWORD_FIELDS = [
@@ -3398,6 +3399,32 @@ const partnerController = {
 
             if (error) {
                 return next(error);
+            }
+
+            /* Price vs Partner Price rule (BUY: price >= partner price, SELL: price <= partner
+             * price). Checked on create, and on update only when price, broker_price or
+             * order_type is sent (status-only updates such as Approve / Reject / Completed are
+             * never blocked). Missing values on an update come from the stored row. */
+            {
+                const touchesPrice = ['price', 'broker_price', 'order_type'].some((k) => dataObj[k] !== undefined);
+                if (!dataObj.partener_order_id || touchesPrice) {
+                    let eff = { order_type: dataObj.order_type, price: dataObj.price, broker_price: dataObj.broker_price };
+                    if (dataObj.partener_order_id) {
+                        const cur = await getData(
+                            `SELECT order_type, price, broker_price FROM partner_stock_orders WHERE partener_order_id = ${Number(dataObj.partener_order_id)}`,
+                            next
+                        );
+                        if (cur && cur[0]) {
+                            eff = {
+                                order_type: dataObj.order_type ?? cur[0].order_type,
+                                price: dataObj.price ?? cur[0].price,
+                                broker_price: dataObj.broker_price ?? cur[0].broker_price,
+                            };
+                        }
+                    }
+                    const priceError = partnerPriceError(eff.order_type, eff.price, eff.broker_price);
+                    if (priceError) return next(CustomErrorHandler.badRequest(priceError));
+                }
             }
 
             /* Ownership note: whether this lead was created by the partner
