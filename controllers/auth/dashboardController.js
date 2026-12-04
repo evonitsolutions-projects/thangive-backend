@@ -634,6 +634,89 @@ const dashboardController = {
             next(error);
         }
     },
+
+    /* ---------------------------------------------------------------
+     * GET /dashboard/rm/partner-orders?limit=15
+     * Partner orders (partner_stock_orders) of the logged-in RM created in the current IST
+     * calendar month: status counts (before the row limit), latest rows, and the number of
+     * partners currently assigned to the RM (no month filter).
+     * Scope = same rule as GET /getPartnerOrders?rm_id=: COALESCE(pso.owner_rm_id,
+     * partner.partner_rm_id, partner.assign_to) = the RM; the RM comes from the token.
+     * --------------------------------------------------------------- */
+    async rmPartnerOrders(req, res, next) {
+        try {
+            const rm = await requireRm(req, next);
+            if (!rm) return;
+
+            const { error, value } = Joi.object({
+                limit: Joi.number().integer().min(1).max(200).default(15),
+            }).validate(req.query);
+            if (error) return next(error);
+
+            const w = monthWindows();
+            const rmId = Number(rm.user_id);
+            const inner = `
+                SELECT
+                    pso.partener_order_id, pso.added_orderID, pso.order_type, pso.quantity, pso.price,
+                    pso.status, pso.created_at,
+                    pp.client_firm_name,
+                    sd.company_name,
+                    TRIM(CONCAT_WS(' ', u.first_name, u.middle_name, u.last_name)) AS partner_name
+                FROM partner_stock_orders pso
+                LEFT JOIN partner_prospects pp ON pp.partner_prospect_id = pso.partner_prospect_id
+                LEFT JOIN stock_details sd ON sd.stock_details_id = pso.stock_details_id
+                LEFT JOIN users u ON u.user_id = pso.user_id
+                WHERE COALESCE(pso.owner_rm_id, u.partner_rm_id, u.assign_to) = ${rmId}
+                  AND CONVERT_TZ(pso.created_at, '+00:00', '+05:30') >= '${w.start}'
+                  AND CONVERT_TZ(pso.created_at, '+00:00', '+05:30') < '${w.next}'`;
+
+            const counts = await getData(
+                `SELECT x.status, COUNT(*) AS c FROM (${inner}) x GROUP BY x.status`,
+                next
+            );
+            const rows = await getData(
+                `SELECT x.* FROM (${inner}) x ORDER BY x.created_at DESC, x.partener_order_id DESC LIMIT ${Number(value.limit)}`,
+                next
+            );
+            const partners = await getData(
+                `SELECT COUNT(*) AS c FROM users u
+                 WHERE u.user_type = 'PARTNER' AND u.is_deleted = 0 AND u.is_verified = 1
+                   AND COALESCE(u.partner_rm_id, u.assign_to) = ${rmId}`,
+                next
+            );
+
+            const buckets = { pending: 0, approved: 0, completed: 0, rejected: 0 };
+            (counts || []).forEach((c) => {
+                const k = String(c.status || '').toLowerCase();
+                if (k in buckets) buckets[k] = num(c.c);
+            });
+            const total = Object.values(buckets).reduce((s, n) => s + n, 0);
+
+            return res.json({
+                success: true,
+                data: {
+                    month_label: w.label,
+                    assigned_partners: num(partners?.[0]?.c),
+                    total,
+                    buckets,
+                    rows: (rows || []).map((r) => ({
+                        partener_order_id: r.partener_order_id,
+                        order_id: r.added_orderID,
+                        partner_name: r.partner_name || '-',
+                        client_name: r.client_firm_name || '-',
+                        company_name: r.company_name || '-',
+                        order_type: String(r.order_type || '').toUpperCase(),
+                        quantity: num(r.quantity),
+                        order_amount: num(r.quantity) * num(r.price),
+                        status: r.status,
+                        created_at: r.created_at,
+                    })),
+                },
+            });
+        } catch (error) {
+            next(error);
+        }
+    },
 };
 
 export default dashboardController;
