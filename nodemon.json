@@ -4,6 +4,8 @@
         "routes",
         "controllers",
         "middlewares",
+        "helper",
+        "service",
         "config"
     ],
     "ext": "js,json",

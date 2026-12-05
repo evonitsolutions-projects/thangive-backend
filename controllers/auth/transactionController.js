@@ -10,6 +10,8 @@ import kycHelper from '../../helper/kycHelper.js';
 import cmrStatusCalculator from '../../helper/cmrStatusCalculator.js';
 import cmrVerificationValidator from '../../helper/cmrVerificationValidator.js';
 import duplicateOrderHelper from '../../helper/duplicateOrderHelper.js';
+import withTransaction from '../../helper/withTransaction.js';
+import thangivAllocation from '../../helper/thangivAllocationHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -401,6 +403,22 @@ const transactionController = {
                     .valid('COMPLETED', 'PROCCESSING', 'HOLD', 'REJECTED', 'CANCEL', 'PENDING')
                     .required(),
                 markAsSold: Joi.string().valid('APPROVED', 'CANCELLED').optional(),
+                // Thangiv broker account used for the share transfer / receipt (ST only)
+                thangiv_broker_type: Joi.when('employee_type', {
+                    is: 'ST',
+                    then: Joi.string().trim().allow('').optional(),
+                    otherwise: Joi.forbidden()
+                }),
+                nsdl_quantity: Joi.when('employee_type', {
+                    is: 'ST',
+                    then: Joi.alternatives(Joi.string().trim().allow(''), Joi.number()).optional(),
+                    otherwise: Joi.forbidden()
+                }),
+                cdsl_quantity: Joi.when('employee_type', {
+                    is: 'ST',
+                    then: Joi.alternatives(Joi.string().trim().allow(''), Joi.number()).optional(),
+                    otherwise: Joi.forbidden()
+                }),
             });
 
             const dataObj = { ...req.body };
@@ -618,7 +636,56 @@ const transactionController = {
                   AND stock_details_id =  ${dataObj.stock_details_id}
             `;
 
-            await insertData(query, updatedObject, next);
+            // Thangiv account allocation (ST completion only; see helper/thangivAllocationHelper.js).
+            // Applies only when this call is the one that completes the share transfer / receipt.
+            // A repeated submission of an already COMPLETED stage, or a historical completed order,
+            // never creates (or fabricates) an allocation.
+            let allocationRows = null;
+            if (dataObj.employee_type === 'ST' && dataObj.status === 'COMPLETED') {
+                const ordRows = await getData(
+                    `SELECT order_id, transaction_type, advisor_id, quantity, markAsSold, st_status
+                       FROM order_transactions
+                      WHERE order_id = ${Number(dataObj.order_id)} LIMIT 1`, next);
+                const ord = ordRows?.[0];
+                if (ord && ord.st_status !== 'COMPLETED' && thangivAllocation.requiresAllocation(ord)) {
+                    const accounts = await getData(
+                        `SELECT thangiv_broker_id, broker_type, broker_name, broker_custom_id, client_id, client_name
+                           FROM thangiv_brokers`, next);
+                    const built = thangivAllocation.buildAllocations(ord, {
+                        thangiv_broker_type: dataObj.thangiv_broker_type,
+                        nsdl_quantity: dataObj.nsdl_quantity,
+                        cdsl_quantity: dataObj.cdsl_quantity,
+                    }, accounts);
+                    if (built.error) return next(CustomErrorHandler.badRequest(built.error));
+                    allocationRows = built.rows;
+                }
+            }
+
+            if (allocationRows) {
+                // Atomic: order row locked, ST stage + allocation saved together or not at all.
+                const outcome = await withTransaction(async (tx) => {
+                    const locked = await tx.getData(
+                        `SELECT st_status FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} FOR UPDATE`);
+                    if (!locked?.length) return { error: 'Order not found' };
+                    if (locked[0].st_status === 'COMPLETED') return { error: 'Share transfer is already completed for this order.' };
+                    await tx.insertData(
+                        `UPDATE order_transactions SET ?
+                          WHERE order_id = ${Number(dataObj.order_id)}
+                            AND user_id = ${Number(dataObj.user_id)}
+                            AND stock_details_id = ${Number(dataObj.stock_details_id)}`, updatedObject);
+                    for (const r of allocationRows) {
+                        await tx.insertData(`INSERT INTO order_thangiv_allocations SET ?`, {
+                            order_id: Number(dataObj.order_id),
+                            ...r,
+                            recorded_by: dataObj.employee_id,
+                        });
+                    }
+                    return { ok: true };
+                });
+                if (outcome.error) return next(CustomErrorHandler.badRequest(outcome.error));
+            } else {
+                await insertData(query, updatedObject, next);
+            }
 
             // P3b: covers B-04 paths #4/#5/#6 — RM markAsSold-approve, and whichever of
             // RM/AM/ST stage progression above is the one that completes the order.
@@ -1649,6 +1716,16 @@ const transactionController = {
             `;
             const snapshotData = canViewKycFiles ? await getData(snapshotQuery, next) : null;
 
+            // Thangiv allocation (internal): staff only, never customers or partners. Empty for
+            // historical orders (no allocation was ever recorded for them).
+            let thangivAllocations = null;
+            if (actor && ['RM', 'AM', 'ST', 'ADMIN'].includes(actor.user_type)) {
+                thangivAllocations = await getData(
+                    `SELECT broker_type, broker_name, broker_custom_id, client_id, client_name, direction, quantity, created_at
+                       FROM order_thangiv_allocations
+                      WHERE order_id = ${Number(req.query.order_id)} ORDER BY broker_type`, next) || [];
+            }
+
             return res.json({
                 message: 'success',
                 records: 1,
@@ -1659,6 +1736,7 @@ const transactionController = {
                     paymentDetails: paymentData ?? [],
                     refundDetails: refundDetails ?? null,
                     orderDetails: orderData[0],
+                    thangivAllocations,
                     snapshot: snapshotData?.[0] ?? null
                 }
             });

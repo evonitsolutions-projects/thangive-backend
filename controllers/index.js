@@ -21,3 +21,4 @@ export { default as panVerificationController } from './auth/panVerificationCont
 export { default as bankVerificationController } from './auth/bankVerificationController.js'
 export { default as cmrVerificationController } from './auth/cmrVerificationController.js'
 export { default as cmrDetailsController } from './auth/cmrDetailsController.js'
+export { default as thangivBrokerController } from './auth/thangivBrokerController.js';
