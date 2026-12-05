@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -45,6 +45,11 @@ router.get('/getWishlistStocks', auth, wishlistController.getWishlistStocks);
 // Broker API
 router.post('/broker', auth, forms, brokerAndAdvisorControler.addUpdateBroker);
 router.get('/broker', auth, brokerAndAdvisorControler.getBroker);
+
+// Thangiv Brokers master (Thangiv's own NSDL / CDSL accounts; separate from /broker). Admin manages; roles checked inside.
+router.get('/thangivBrokers', auth, thangivBrokerController.getThangivBrokers);
+router.get('/thangivBrokers/available', auth, thangivBrokerController.getAvailableThangivBrokers);
+router.post('/thangivBroker', auth, imageUpload, thangivBrokerController.addUpdateThangivBroker);
 router.post('/advisor', auth, forms, brokerAndAdvisorControler.addUpdateAdvisor);
 router.get('/advisor', auth, brokerAndAdvisorControler.getAdvisor);
 
