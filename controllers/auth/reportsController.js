@@ -40,6 +40,7 @@ const REPORT_ROLES = {
     prospects: ['RM', 'AM', 'ST'],
     payments: ['RM', 'AM'],
     refunds: ['RM', 'AM'],
+    'refund-transactions': ['RM', 'AM'],
     commissions: ['RM', 'AM'],
     performance: ['RM', 'AM', 'ST'],
     financial: ['RM', 'AM'],
@@ -631,6 +632,70 @@ DEFS.performance = {
 };
 
 /* ---------------- engines ---------------- */
+
+/* ===== 3b. Refund Report (one row per actual REFUNDED refund transaction) =====
+ * Source: refund_transactions (each full or partial refund slot the AM recorded), status REFUNDED only.
+ * Pending slots and refund requests are not shown (refund requests are the "Refund Reports" above).
+ * Read only: nothing in the refund workflow is changed. */
+DEFS['refund-transactions'] = {
+    title: 'Refund Report',
+    notes: [
+        'Shows every refund actually paid back to a customer (refund transactions with status REFUNDED).',
+        'A partial refund paid in several slots appears as several rows, one per transaction.',
+        'Refund requests and pending refunds are not included; see Refund Reports for the request workflow.',
+        'Refund date is the date entered by the AM for the transaction (its creation time when none was entered).',
+    ],
+    columns: [
+        text('refund_custom_id', 'Refund ID'), text('order_custom_id', 'Order ID'), text('request_id', 'Request ID', { pdf: false }),
+        when('refund_date', 'Refund date'), text('client_name', 'Customer'), text('customer_id', 'Customer ID', { pdf: false }),
+        text('company_name', 'Stock'), text('rm_name', 'RM', { pdf: false }), money('amount', 'Refund amount'),
+        status('refund_type', 'Refund type'), count('slot_no', 'Slot', { pdf: false }), text('bank_name', 'Bank', { pdf: false }),
+        text('account_no', 'Account', { pdf: false }), text('transaction_ref', 'Transaction ID / UTR'),
+        status('status', 'Status', { pdf: false }), text('processed_by_name', 'Processed by', { pdf: false }),
+        text('remark', 'Remark', { pdf: false }),
+    ],
+    joi: {
+        customer: Joi.string().trim().max(100).empty(''),
+        stock: Joi.string().trim().max(100).empty(''),
+        order_id: Joi.string().trim().max(100).empty(''),
+        refund_type: en('FULL', 'PARTIAL'),
+        rm_id: idNum(),
+    },
+    from: `FROM refund_transactions rt
+    JOIN order_transactions ot ON ot.order_id = rt.order_id ${ORDER_JOINS}
+    LEFT JOIN refund_requests rr ON rr.refund_request_id = rt.refund_request_id
+    LEFT JOIN user_bank_details b ON b.bank_id = rt.bank_id
+    LEFT JOIN users pb ON pb.user_id = rt.processed_by`,
+    needs: [['refund_requests', 'request_id', 'request_id']],
+    selectFn: (has) => `rt.refund_custom_id AS refund_custom_id, ot.order_custom_id AS order_custom_id,
+        ${has.request_id ? 'COALESCE(rr.request_id, CAST(rt.refund_request_id AS CHAR))' : 'CAST(rt.refund_request_id AS CHAR)'} AS request_id,
+        ${FMT(REFUND_DATE)} AS refund_date, ${NAME('u')} AS client_name, u.user_custum_id AS customer_id,
+        sd.company_name AS company_name, ${NAME('rm')} AS rm_name, rt.amount AS amount, rt.refund_type AS refund_type,
+        rt.slot_no AS slot_no, b.bank_name AS bank_name,
+        IF(b.account_no IS NULL OR b.account_no = '', NULL, CONCAT('XXXX', RIGHT(b.account_no, 4))) AS account_no,
+        rt.transaction_ref AS transaction_ref, rt.status AS status, ${NAME('pb')} AS processed_by_name, rt.remark AS remark`,
+    dateExpr: REFUND_DATE,
+    baseWhere: `rt.status = 'REFUNDED'`,
+    scope: scopeOwner,
+    search: ['rt.refund_custom_id', 'ot.order_custom_id', NAME('u'), 'u.user_custum_id', 'sd.company_name', 'rt.transaction_ref'],
+    filters: (f, actor) => [
+        f.customer && `(${NAME('u')} LIKE ${likeStr(f.customer)} OR u.user_custum_id LIKE ${likeStr(f.customer)})`,
+        f.stock && `(sd.company_name LIKE ${likeStr(f.stock)} OR sd.script_name LIKE ${likeStr(f.stock)})`,
+        f.order_id && `ot.order_custom_id LIKE ${likeStr(f.order_id)}`,
+        f.refund_type && `rt.refund_type = ${sqlStr(f.refund_type)}`,
+        rmFilter(f, actor),
+    ],
+    orderBy: 'rt.refund_id DESC',
+    summary: [
+        count('total', 'Refund transactions', { expr: 'COUNT(*)' }),
+        money('total_amount', 'Total refunded', { expr: 'IFNULL(SUM(rt.amount), 0)' }),
+        count('full_count', 'Full refunds', { expr: `IFNULL(SUM(rt.refund_type = 'FULL'), 0)` }),
+        money('full_amount', 'Full refund amount', { expr: `IFNULL(SUM(IF(rt.refund_type = 'FULL', rt.amount, 0)), 0)` }),
+        count('partial_count', 'Partial refunds', { expr: `IFNULL(SUM(rt.refund_type = 'PARTIAL'), 0)` }),
+        money('partial_amount', 'Partial refund amount', { expr: `IFNULL(SUM(IF(rt.refund_type = 'PARTIAL', rt.amount, 0)), 0)` }),
+        count('orders', 'Orders', { expr: 'COUNT(DISTINCT rt.order_id)' }),
+    ],
+};
 
 function sqlWhere(def, f, actor, has = {}) {
     const conds = [def.baseWhere || '1 = 1'];

@@ -1,0 +1,86 @@
+name: Deploy Backend (Testing)
+
+# Testing environment only. Runs the existing server-side script
+# /usr/local/bin/deploy-thangiv-test-backend.sh, which does the git pull (--ff-only),
+# the conditional npm ci, the PM2 restart of thangiv-api-test and the PM2 status check.
+# Nothing of that is repeated here. Production is never touched by this workflow.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One testing deployment at a time; a newer run waits instead of interrupting a running one.
+concurrency:
+  group: deploy-backend-testing
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to testing server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Allow main branch only
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Testing deployment is allowed only from main (got ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_PRIVATE_KEY}" ] || [ -z "${SSH_KNOWN_HOSTS}" ]; then
+            echo "::error::SSH_PRIVATE_KEY or SSH_KNOWN_HOSTS secret is missing."
+            exit 1
+          fi
+          SSH_DIR="${RUNNER_TEMP}/deploy-ssh"
+          install -d -m 700 "${SSH_DIR}"
+          umask 077
+          printf '%s\n' "${SSH_PRIVATE_KEY}" > "${SSH_DIR}/id_deploy"
+          printf '%s\n' "${SSH_KNOWN_HOSTS}" > "${SSH_DIR}/known_hosts"
+          chmod 600 "${SSH_DIR}/id_deploy" "${SSH_DIR}/known_hosts"
+          echo "SSH_DIR=${SSH_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Run testing deployment script
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ]; then
+            echo "::error::SSH_HOST or SSH_USER secret is missing."
+            exit 1
+          fi
+          ssh \
+            -i "${SSH_DIR}/id_deploy" \
+            -p "${SSH_PORT:-22}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=30 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=4 \
+            "${SSH_USER}@${SSH_HOST}" \
+            /usr/local/bin/deploy-thangiv-test-backend.sh
+          # ssh returns the remote script's exit code; with set -e a failure fails this step and the workflow.
+
+      - name: Remove SSH credentials
+        if: always()
+        run: |
+          if [ -n "${SSH_DIR:-}" ]; then
+            rm -rf "${SSH_DIR}"
+          fi
+          rm -rf "${RUNNER_TEMP}/deploy-ssh"

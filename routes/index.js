@@ -121,6 +121,8 @@ router.get('/reports/payments', auth, reportsController.paymentsReport);
 router.get('/reports/payments/export', auth, reportsController.paymentsExport);
 router.get('/reports/refunds', auth, reportsController.refundsReport);
 router.get('/reports/refunds/export', auth, reportsController.refundsExport);
+router.get('/reports/refund-transactions', auth, reportsController.refundTransactionsReport);
+router.get('/reports/refund-transactions/export', auth, reportsController.refundTransactionsExport);
 router.get('/reports/partners', auth, reportsController.partnersReport);
 router.get('/reports/partners/export', auth, reportsController.partnersExport);
 router.get('/reports/commissions', auth, reportsController.commissionsReport);

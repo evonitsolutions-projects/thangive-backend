@@ -191,7 +191,8 @@ const refundController = {
                 amount: Joi.number().positive().precision(2).required(),
                 refund_type: Joi.string().valid('FULL', 'PARTIAL').required(),
                 refund_Datetime: Joi.string().required(),
-                transaction_ref: Joi.string().trim().allow('').max(200).optional(),
+                // required, 12+ characters after trim (checked below with the same 400 message as payments)
+                transaction_ref: Joi.string().trim().allow('').max(200).required(),
                 remark: Joi.string().trim().allow('', null).max(1000).optional(),
                 refund_doc: Joi.string().allow('').optional(),
             });
@@ -206,6 +207,27 @@ const refundController = {
             const actor = await refundHelper.getActor(req.user?._id, next);
             if (!actor || actor.user_type !== 'AM') {
                 return next(forbidden('Only AM can process refunds'));
+            }
+
+            /* Transaction ID: at least 12 characters, unique within refund_transactions only
+               (payment_transactions and partner_commission keep their own, separate rules).
+               Same for FULL and PARTIAL slots. Refund rows can never be updated (trigger), so
+               there is no own row to exclude. */
+            const refValue = String(value.transaction_ref || '').trim();
+            if (refValue.length < 12) {
+                return next(CustomErrorHandler.badRequest('Transaction ID must be at least 12 characters long.'));
+            }
+            const dupRefRows = await getData(
+                `SELECT refund_id FROM refund_transactions
+                  WHERE transaction_ref = '${refValue.replace(/\\/g, '\\\\').replace(/'/g, "''")}'
+                  LIMIT 1`,
+                next
+            );
+            if (!dupRefRows) return;
+            if (dupRefRows.length) {
+                return next(new CustomErrorHandler(409,
+                    'This Transaction ID already exists. Please enter a unique Transaction ID.'
+                ));
             }
 
             await refundHelper.reconcile(value.order_id, next);
@@ -261,7 +283,7 @@ const refundController = {
                 bank_id: value.bank_id,
                 amount: refundHelper.fromCents(amountCents),
                 refund_type: isFinal ? 'FULL' : 'PARTIAL',
-                transaction_ref: value.transaction_ref || null,
+                transaction_ref: refValue,
                 refund_doc: value.refund_doc || null,
                 refund_Datetime: value.refund_Datetime,
                 remark: value.remark || null,

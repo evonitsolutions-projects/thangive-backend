@@ -74,8 +74,9 @@ const transactionController = {
             if (error) return next(error);
 
             /* ------------------ Duplicate Active Order Check (INSERT only) ------------------
-             * Prevent multiple active orders for the same user, stock, and transaction type
-             * BUY and SELL are checked independently (each blocks its own type)
+             * Prevent multiple active orders for the same user, stock, transaction type and advisor
+             * BUY and SELL are checked independently (each blocks its own type);
+             * a different advisor_id never blocks
              *
              * Active order = order that can still receive actions (not fully terminal)
              * Blocked if: not all stages COMPLETED with refund/cancellation done, or
@@ -84,18 +85,29 @@ const transactionController = {
              * Does NOT block if: all three stages COMPLETED + refund NONE + cancellation NONE,
              *                      or fully REJECTED, or fully CANCEL, or fully refunded+cancelled
              */
+            // Actor from the authenticated user (users.user_type in the DB), resolved once on
+            // INSERT and reused by the ownership resolution below. Never taken from the body.
+            const insertActor = !dataObj.order_id ? await ownership.getActor(req.user?._id, next) : null;
             if (!dataObj.order_id) {
+                // RM ownership exception: an RM may add another matching order only when every
+                // matching active order is effectively owned by that RM. Customer, ADMIN, SM,
+                // PARTNER and others get no exception (unchanged).
+                const exemptRmId = insertActor?.user_type === 'RM' ? Number(insertActor.user_id) : null;
                 const activeOrder = await duplicateOrderHelper.checkActiveOrderExists(
                     dataObj.user_id,
                     dataObj.stock_details_id,
                     dataObj.transaction_type,
-                    next
+                    dataObj.advisor_id,
+                    next,
+                    exemptRmId
                 );
 
                 if (activeOrder.exists) {
-                    const message = dataObj.transaction_type === 'BUY'
-                        ? 'An active BUY order is already running for this stock. Please complete or close the existing order before placing a new BUY order.'
-                        : 'An active SELL order is already running for this stock. Please complete or close the existing order before placing a new SELL order.';
+                    // Same customer + stock + type + advisor only; a different advisor never reaches here.
+                    const type = dataObj.transaction_type;
+                    const advisorName = activeOrder.order?.advisor_name;
+                    const advisorText = advisorName ? `the selected advisor (${advisorName})` : 'the selected advisor';
+                    const message = `An active ${type} order is already running for this stock with ${advisorText}. Please complete or close the existing order before placing a new ${type} order.`;
                     // CustomErrorHandler.alreadyExist returns HTTP 409 (Conflict)
                     return next(CustomErrorHandler.alreadyExist(message));
                 }
@@ -109,7 +121,7 @@ const transactionController = {
             const isOwnershipInsert = !dataObj.order_id;
             let resolvedOwnership = null;
             if (isOwnershipInsert) {
-                const actor = await ownership.getActor(req.user?._id, next);
+                const actor = insertActor;
                 const clientUser = actor ? await ownership.getClientAssignTo(dataObj.user_id, next) : null;
                 const leadErr = ownership.validateLead(dataObj, CustomErrorHandler);
                 if (leadErr) return next(leadErr);

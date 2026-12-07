@@ -2,7 +2,8 @@ import { getData } from '../config/index.js';
 
 const duplicateOrderHelper = {
   /**
-   * Check if an active order exists for the given user, stock, and transaction type.
+   * Check if an active order exists for the given user, stock, transaction type and advisor.
+   * All four must match: the same customer may run one active order per advisor.
    * Active = order can still receive actions (not fully closed)
    * Terminal = order is fully closed (COMPLETED, REJECTED, CANCEL, REFUNDED, etc.)
    *
@@ -12,10 +13,16 @@ const duplicateOrderHelper = {
    * @param {number} userId - user_id from order
    * @param {number} stockDetailsId - stock_details_id from order
    * @param {string} transactionType - 'BUY' or 'SELL' (must be pre-validated)
+   * @param {number} advisorId - advisor_id from order (a different advisor never blocks)
+   * @param {number|null} [exemptRmId] - RM ownership exception. Pass ONLY the authenticated RM
+   *   actor's user_id (never a value from the request). Matching active orders whose effective
+   *   owner COALESCE(ot.owner_rm_id, c.assign_to) equals this RM are ignored, so the RM is allowed
+   *   only when every matching active order is theirs. Orders owned by another RM or with no
+   *   effective owner (NULL) still block. Omit / null = no exception (customer, ADMIN, PARTNER ...).
    * @param {function} next - Express next() for error handling
    * @returns {Promise<{exists: boolean, order: object|null}>}
    */
-  async checkActiveOrderExists(userId, stockDetailsId, transactionType, next) {
+  async checkActiveOrderExists(userId, stockDetailsId, transactionType, advisorId, next, exemptRmId = null) {
     try {
       // ==================== INPUT VALIDATION ====================
       // Validate all inputs to prevent SQL injection
@@ -24,6 +31,7 @@ const duplicateOrderHelper = {
 
       const userIdNum = Number(userId);
       const stockIdNum = Number(stockDetailsId);
+      const advisorIdNum = Number(advisorId);
 
       if (!Number.isInteger(userIdNum) || userIdNum <= 0) {
         throw new Error('Invalid user_id: must be a positive integer');
@@ -34,6 +42,21 @@ const duplicateOrderHelper = {
       if (!['BUY', 'SELL'].includes(transactionType)) {
         throw new Error('Invalid transaction_type: must be BUY or SELL');
       }
+      if (!Number.isInteger(advisorIdNum) || advisorIdNum <= 0) {
+        throw new Error('Invalid advisor_id: must be a positive integer');
+      }
+      const hasExemptRm = exemptRmId !== null && exemptRmId !== undefined;
+      const exemptRmNum = Number(exemptRmId);
+      if (hasExemptRm && (!Number.isInteger(exemptRmNum) || exemptRmNum <= 0)) {
+        throw new Error('Invalid exemptRmId: must be a positive integer');
+      }
+      // RM ownership exception: ignore matching active orders the acting RM effectively owns
+      // (same COALESCE(ot.owner_rm_id, client.assign_to) rule as every other RM ownership gate).
+      // NULL effective owner keeps blocking (IS NULL branch), as does any other RM.
+      const ownerJoin = hasExemptRm ? 'LEFT JOIN users c ON c.user_id = ot.user_id' : '';
+      const ownerCond = hasExemptRm
+        ? `AND (COALESCE(ot.owner_rm_id, c.assign_to) IS NULL OR COALESCE(ot.owner_rm_id, c.assign_to) <> ${exemptRmNum})`
+        : '';
 
       // Terminal conditions: order is FULLY CLOSED
       // ==========================================
@@ -69,52 +92,57 @@ const duplicateOrderHelper = {
 
       const query = `
         SELECT
-          order_id,
-          order_custom_id,
-          rm_status,
-          am_status,
-          st_status,
-          refund_status,
-          cancellation_status,
-          markAsSoldStatus,
-          advisor_id
-        FROM order_transactions
-        WHERE user_id = ${userIdNum}
-          AND stock_details_id = ${stockIdNum}
-          AND transaction_type = '${transactionType}'
+          ot.order_id,
+          ot.order_custom_id,
+          ot.rm_status,
+          ot.am_status,
+          ot.st_status,
+          ot.refund_status,
+          ot.cancellation_status,
+          ot.markAsSoldStatus,
+          ot.advisor_id,
+          a.advisor_name
+        FROM order_transactions ot
+        LEFT JOIN advisor a ON a.advisor_id = ot.advisor_id
+        ${ownerJoin}
+        WHERE ot.user_id = ${userIdNum}
+          AND ot.stock_details_id = ${stockIdNum}
+          AND ot.transaction_type = '${transactionType}'
+          AND ot.advisor_id = ${advisorIdNum}
+          ${ownerCond}
           -- Exclude terminal orders (those that don't block new orders)
           -- Terminal condition 1: all three stages COMPLETED with no active refund/cancellation
           AND NOT (
-            rm_status = 'COMPLETED' AND am_status = 'COMPLETED' AND st_status = 'COMPLETED'
-            AND refund_status = 'NONE' AND cancellation_status = 'NONE'
+            ot.rm_status = 'COMPLETED' AND ot.am_status = 'COMPLETED' AND ot.st_status = 'COMPLETED'
+            AND ot.refund_status = 'NONE' AND ot.cancellation_status = 'NONE'
           )
           -- Terminal condition 2: all three stages REJECTED with workflows settled
           AND NOT (
-            rm_status = 'REJECTED' AND am_status = 'REJECTED' AND st_status = 'REJECTED'
-            AND refund_status IN ('NONE', 'REFUNDED')
-            AND cancellation_status IN ('NONE', 'COMPLETED')
+            ot.rm_status = 'REJECTED' AND ot.am_status = 'REJECTED' AND ot.st_status = 'REJECTED'
+            AND ot.refund_status IN ('NONE', 'REFUNDED')
+            AND ot.cancellation_status IN ('NONE', 'COMPLETED')
           )
           -- Terminal condition 3: all three stages CANCEL with workflows settled
           AND NOT (
-            rm_status = 'CANCEL' AND am_status = 'CANCEL' AND st_status = 'CANCEL'
-            AND refund_status IN ('NONE', 'REFUNDED')
-            AND cancellation_status IN ('NONE', 'COMPLETED')
+            ot.rm_status = 'CANCEL' AND ot.am_status = 'CANCEL' AND ot.st_status = 'CANCEL'
+            AND ot.refund_status IN ('NONE', 'REFUNDED')
+            AND ot.cancellation_status IN ('NONE', 'COMPLETED')
           )
           -- Terminal condition 4: RM stage rejected/cancelled with workflows settled (never advanced)
           AND NOT (
-            rm_status IN ('REJECTED', 'CANCEL')
-            AND refund_status IN ('NONE', 'REFUNDED')
-            AND cancellation_status IN ('NONE', 'COMPLETED')
+            ot.rm_status IN ('REJECTED', 'CANCEL')
+            AND ot.refund_status IN ('NONE', 'REFUNDED')
+            AND ot.cancellation_status IN ('NONE', 'COMPLETED')
           )
           -- Terminal condition 5: full refund completed with cancellation completed
           AND NOT (
-            refund_status = 'REFUNDED' AND cancellation_status = 'COMPLETED'
+            ot.refund_status = 'REFUNDED' AND ot.cancellation_status = 'COMPLETED'
           )
           -- Terminal condition 6: advisor 2 auto-completed with workflows settled
           AND NOT (
-            advisor_id = 2 AND rm_status = 'COMPLETED' AND am_status = 'COMPLETED' AND st_status = 'COMPLETED'
-            AND refund_status IN ('NONE', 'REFUNDED')
-            AND cancellation_status IN ('NONE', 'COMPLETED')
+            ot.advisor_id = 2 AND ot.rm_status = 'COMPLETED' AND ot.am_status = 'COMPLETED' AND ot.st_status = 'COMPLETED'
+            AND ot.refund_status IN ('NONE', 'REFUNDED')
+            AND ot.cancellation_status IN ('NONE', 'COMPLETED')
           )
         LIMIT 1
       `;

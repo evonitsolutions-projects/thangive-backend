@@ -2,6 +2,7 @@
  * Test Suite: Duplicate Active Order Prevention (026)
  *
  * Tests for the duplicateOrderHelper.checkActiveOrderExists() function
+ * (match = same user + stock + transaction type + advisor)
  * and integration with transactionController.addUpdateOrder()
  *
  * Note: These tests are designed for manual execution and reference.
@@ -20,6 +21,7 @@ const TEST_USER_ID = 1;
 const TEST_STOCK_ID = 10;
 const TEST_BROKER_ID = 1;
 const TEST_ADVISOR_ID = 1;
+const OTHER_ADVISOR_ID = 2;
 
 // Test Case 1: Duplicate BUY order should block new BUY
 // Expected: exists = true (active BUY blocks new BUY)
@@ -29,6 +31,7 @@ export async function testCase1_DuplicateBuyBlocks(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -44,6 +47,7 @@ export async function testCase2_DuplicateSellBlocks(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'SELL',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -59,6 +63,7 @@ export async function testCase3_BuySellIndependent(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'SELL',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -74,6 +79,7 @@ export async function testCase4_DifferentStockNoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID + 999,  // Different stock
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -100,6 +106,7 @@ export async function testCase5_CompletedOrderNoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -116,6 +123,7 @@ export async function testCase6_RejectedOrderNoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -132,6 +140,7 @@ export async function testCase7_CancelledOrderNoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -148,6 +157,7 @@ export async function testCase8_PartialRefundBlocks(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -164,6 +174,7 @@ export async function testCase9_RefundInProgressBlocks(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -180,6 +191,7 @@ export async function testCase10_HoldStatusBlocks(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -196,6 +208,7 @@ export async function testCase11_Advisor2NoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -212,6 +225,7 @@ export async function testCase12_FullRefundNoBlock(next) {
     TEST_USER_ID,
     TEST_STOCK_ID,
     'BUY',
+    TEST_ADVISOR_ID,
     next
   );
   console.log('  Result:', result);
@@ -229,6 +243,7 @@ export async function testCase13_QueryFailurePropagates(next) {
       null,  // Invalid
       TEST_STOCK_ID,
       'BUY',
+      TEST_ADVISOR_ID,
       next
     );
     console.log('  Result:', result);
@@ -248,6 +263,7 @@ export async function testCase14_TransactionTypeValidation(next) {
       TEST_USER_ID,
       TEST_STOCK_ID,
       'INVALID',  // Invalid transaction type
+      TEST_ADVISOR_ID,
       next
     );
     console.log('  Result:', result);
@@ -265,8 +281,85 @@ export async function testCase15_Http409Response(next) {
   console.log('  Test: Call POST /BuyStock with duplicate active order');
   console.log('  Expected: Response status 409');
   console.log('  Expected message:');
-  console.log('    "An active BUY order is already running for this stock..."');
+  console.log('    "An active BUY order is already running for this stock with the selected advisor (<name>)..."');
   console.log('  Error handler should format as: { status: false, message: "..." }');
+}
+
+// Test Case 16: Same advisor BUY should block (setup: active BUY with TEST_ADVISOR_ID)
+// Expected: exists = true
+export async function testCase16_SameAdvisorBuyBlocks(next) {
+  console.log('TEST 16: Same advisor BUY blocks');
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next);
+}
+
+// Test Case 17: Different advisor BUY should be allowed (setup: active BUY with TEST_ADVISOR_ID only)
+// Expected: exists = false
+export async function testCase17_DifferentAdvisorBuyAllowed(next) {
+  console.log('TEST 17: Different advisor BUY allowed');
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', OTHER_ADVISOR_ID, next);
+}
+
+// Test Case 18: Same advisor SELL should block (setup: active SELL with TEST_ADVISOR_ID)
+// Expected: exists = true
+export async function testCase18_SameAdvisorSellBlocks(next) {
+  console.log('TEST 18: Same advisor SELL blocks');
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'SELL', TEST_ADVISOR_ID, next);
+}
+
+// Test Case 19: Different advisor SELL should be allowed (setup: active SELL with TEST_ADVISOR_ID only)
+// Expected: exists = false
+export async function testCase19_DifferentAdvisorSellAllowed(next) {
+  console.log('TEST 19: Different advisor SELL allowed');
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'SELL', OTHER_ADVISOR_ID, next);
+}
+
+// Test Case 20: advisor_id validation
+// Expected: Error thrown for a missing or non-positive advisor id
+export async function testCase20_AdvisorIdValidation(next) {
+  console.log('TEST 20: advisor_id validation');
+  try {
+    await duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', 0, next);
+    console.log('  Expected: Error thrown');
+  } catch (error) {
+    console.log('  Error caught:', error.message);
+  }
+}
+
+// ---- RM ownership exception (exemptRmId = authenticated RM actor only) ----
+// Setup for 21-25: customer TEST_USER_ID assigned to RM_2; an active BUY (TEST_ADVISOR_ID)
+// with owner_rm_id = RM_1 (RM-1 direct order). Effective owner = COALESCE(owner_rm_id, assign_to).
+const RM_1 = 101;
+const RM_2 = 102;
+
+// Test Case 21: owning RM may add another matching order. Expected: exists = false
+export async function testCase21_OwningRmAllowed(next) {
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next, RM_1);
+}
+
+// Test Case 22: another RM (even the customer's assigned RM) is blocked. Expected: exists = true
+export async function testCase22_OtherRmBlocked(next) {
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next, RM_2);
+}
+
+// Test Case 23: customer self-order (no exemption) is blocked. Expected: exists = true
+export async function testCase23_CustomerBlocked(next) {
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next);
+}
+
+// Test Case 24: active order with no effective owner (owner_rm_id NULL, client unassigned)
+// blocks every RM. Expected: exists = true
+export async function testCase24_NoOwnerBlocksRm(next) {
+  return duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next, RM_1);
+}
+
+// Test Case 25: invalid exemptRmId is rejected. Expected: Error thrown
+export async function testCase25_ExemptRmValidation(next) {
+  try {
+    await duplicateOrderHelper.checkActiveOrderExists(TEST_USER_ID, TEST_STOCK_ID, 'BUY', TEST_ADVISOR_ID, next, 'abc');
+    console.log('  Expected: Error thrown');
+  } catch (error) {
+    console.log('  Error caught:', error.message);
+  }
 }
 
 export default {
@@ -284,5 +377,15 @@ export default {
   testCase12_FullRefundNoBlock,
   testCase13_QueryFailurePropagates,
   testCase14_TransactionTypeValidation,
-  testCase15_Http409Response
+  testCase15_Http409Response,
+  testCase16_SameAdvisorBuyBlocks,
+  testCase17_DifferentAdvisorBuyAllowed,
+  testCase18_SameAdvisorSellBlocks,
+  testCase19_DifferentAdvisorSellAllowed,
+  testCase20_AdvisorIdValidation,
+  testCase21_OwningRmAllowed,
+  testCase22_OtherRmBlocked,
+  testCase23_CustomerBlocked,
+  testCase24_NoOwnerBlocksRm,
+  testCase25_ExemptRmValidation
 };
