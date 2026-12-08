@@ -9,6 +9,7 @@ import withTransaction from '../../helper/withTransaction.js';
 import verificationResetHelper from '../../helper/verificationReset.js';
 import kycHelper from '../../helper/kycHelper.js';
 import cmrLockingHelper from '../../helper/cmrLockingHelper.js';
+import { holderRule, normalizeHolder } from '../../helper/bankHolderHelper.js';
 
 // P3b: matches the same local-helper pattern already used in refundController.js
 // (CustomErrorHandler has no 403 static of its own).
@@ -1125,15 +1126,26 @@ const userController = {
 
                 doc_pass: Joi.string().allow('').optional(),
                 created_id: Joi.number().integer().optional(),
+                // Migration 030. Required when adding (otherwise branch); on edit an older client may
+                // omit it and the stored value is kept, but a value that is sent must be valid.
+                account_holder_name: holderRule().optional(),
             }).when(Joi.object({ bank_id: Joi.exist() }).unknown(), {
                 then: Joi.object({
                     statement: Joi.string().required(),
                     doc_pass: Joi.string().optional(),
                 }),
+                otherwise: Joi.object({
+                    account_holder_name: holderRule().required(),
+                }),
             });
 
             /* ------------------ Prepare Data ------------------ */
             let dataObj = { ...req.body };
+            // Account Holder Name: trimmed before validation and stored trimmed. An omitted key is
+            // left out of the UPDATE so an existing name is preserved.
+            if (dataObj.account_holder_name !== undefined) {
+                dataObj.account_holder_name = normalizeHolder(dataObj.account_holder_name);
+            }
             /* ------------------ Handle File Upload ------------------ */
             if (req.files?.bank_document?.length > 0) {
                 const file = req.files.bank_document[0];

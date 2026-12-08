@@ -1,4 +1,5 @@
 import { getData, insertData } from '../config/index.js';
+import { holderChanged } from './bankHolderHelper.js';
 
 const verificationResetHelper = {
     // Check if PAN details changed (document_number or document_path)
@@ -15,10 +16,12 @@ const verificationResetHelper = {
                old[0].document_path !== newData.document_path;
     },
 
-    // Check if bank details changed (name, account_no, account_type, ifsc_code, branch, statement)
+    // Check if bank details changed (name, account_no, account_type, ifsc_code, branch, statement,
+    // account_holder_name). The holder name (migration 030) only counts when the request sends it and
+    // its normalised, case-insensitive value differs (holderChanged); an omitted field never counts.
     async hasBankChanged(bank_id, newData, next) {
         const query = `
-            SELECT bank_name, account_no, account_type, ifsc_code, branch, statement
+            SELECT bank_name, account_no, account_type, ifsc_code, branch, statement, account_holder_name
             FROM user_bank_details
             WHERE bank_id = ${bank_id}
         `;
@@ -30,7 +33,8 @@ const verificationResetHelper = {
                old[0].account_type !== newData.account_type ||
                old[0].ifsc_code !== newData.ifsc_code ||
                old[0].branch !== newData.branch ||
-               old[0].statement !== newData.statement;
+               old[0].statement !== newData.statement ||
+               holderChanged(old[0].account_holder_name, newData);
     },
 
     // Reset PAN verification (called within transaction)

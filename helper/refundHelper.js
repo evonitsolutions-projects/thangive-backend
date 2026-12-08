@@ -210,7 +210,7 @@ const refundHelper = {
 
         const transactions = await getData(
             `SELECT rt.refund_id, rt.refund_custom_id, rt.refund_request_id, rt.slot_no, rt.bank_id,
-                    b.bank_name, b.account_type, b.ifsc_code,
+                    b.bank_name, b.account_type, b.ifsc_code, b.account_holder_name,
                     CONCAT('XXXX', RIGHT(b.account_no, 4)) AS account_no_masked,
                     rt.amount, rt.remaining_refundable, rt.refund_type, rt.transaction_ref, rt.refund_doc,
                     rt.refund_Datetime, rt.remark, rt.processed_by, ${FULL_NAME('p')} AS processed_by_name,
