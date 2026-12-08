@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController, rmTargetController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -50,6 +50,11 @@ router.get('/broker', auth, brokerAndAdvisorControler.getBroker);
 router.get('/thangivBrokers', auth, thangivBrokerController.getThangivBrokers);
 router.get('/thangivBrokers/available', auth, thangivBrokerController.getAvailableThangivBrokers);
 router.post('/thangivBroker', auth, imageUpload, thangivBrokerController.addUpdateThangivBroker);
+// RM monthly targets (ADMIN only, migration 029)
+router.get('/admin/rm-targets', auth, rmTargetController.getRmTargets);
+router.post('/admin/rm-targets', auth, forms, rmTargetController.setRmTarget);
+router.get('/admin/rm-targets/history', auth, rmTargetController.getRmTargetHistory);
+router.get('/admin/rm-targets/log', auth, rmTargetController.getRmTargetLog);
 router.post('/advisor', auth, forms, brokerAndAdvisorControler.addUpdateAdvisor);
 router.get('/advisor', auth, brokerAndAdvisorControler.getAdvisor);
 

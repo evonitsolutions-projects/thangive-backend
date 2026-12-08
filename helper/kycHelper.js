@@ -24,7 +24,7 @@ const kycHelper = {
 
             // Get active bank statuses with verifier names
             const bankQuery = `
-                SELECT ubd.bank_id, ubd.bank_name, ubd.account_no, ubd.bank_verification_status,
+                SELECT ubd.bank_id, ubd.bank_name, ubd.account_no, ubd.account_holder_name, ubd.bank_verification_status,
                        ubd.bank_verified_by, ubd.bank_verified_at, ubd.bank_rejection_reason,
                        CONCAT(u.first_name, ' ', u.last_name) AS bank_verified_by_name
                 FROM user_bank_details ubd

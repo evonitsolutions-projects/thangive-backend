@@ -1691,6 +1691,7 @@ const transactionController = {
                     bank_name,
                     account_type,
                     account_no,
+                    account_holder_name,
                     ifsc_code,
                     branch,
                     statement,
@@ -1707,7 +1708,7 @@ const transactionController = {
             const bankData = await getData(bankQuery, next);
 
             /* ------------------ Payment Details ------------------ */
-            const paymentQuery = `SELECT pt.payment_custom_id, DATE_FORMAT(pt.created_at, '%d-%m-%Y') AS date,b.bank_id,b.bank_name,pt.payment_id,pt.amount,pt.remaining_amount,pt.transaction_ref,pt.transaction_doc,pt.remark,pt.rm_status,pt.am_status,pt.am_remark,pt.payment_type,pt.user_Datetime,pt.rm_Datetime,pt.am_Datetime FROM payment_transactions pt LEFT JOIN user_bank_details b ON b.bank_id = pt.bank_id WHERE pt.order_id =  '${req.query.order_id}'`;
+            const paymentQuery = `SELECT pt.payment_custom_id, DATE_FORMAT(pt.created_at, '%d-%m-%Y') AS date,b.bank_id,b.bank_name,b.account_holder_name,pt.payment_id,pt.amount,pt.remaining_amount,pt.transaction_ref,pt.transaction_doc,pt.remark,pt.rm_status,pt.am_status,pt.am_remark,pt.payment_type,pt.user_Datetime,pt.rm_Datetime,pt.am_Datetime FROM payment_transactions pt LEFT JOIN user_bank_details b ON b.bank_id = pt.bank_id WHERE pt.order_id =  '${req.query.order_id}'`;
 
             const paymentData = await getData(paymentQuery, next);
             const refundDetails = await refundHelper.getDetails(req.query.order_id, next);

@@ -148,7 +148,7 @@ const bankVerificationController = {
             if (error) return next(error);
 
             const statusQuery = `
-                SELECT bank_id, user_id, bank_name, account_no,
+                SELECT bank_id, user_id, bank_name, account_no, account_holder_name,
                        bank_verification_status AS status,
                        bank_verified_by, bank_verified_at,
                        bank_rejection_reason AS rejection_reason,

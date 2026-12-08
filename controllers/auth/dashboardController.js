@@ -2,6 +2,8 @@ import Joi from 'joi';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { incentiveFromRevenue, targetPercentage, remainingToTarget, INCENTIVE_FORMULA } from '../../helper/incentiveHelper.js';
+import { resolveTargets, shiftMonth } from '../../helper/rmTargetHelper.js';
 
 /*
  * Dashboard APIs (one controller for all dashboards; only the RM dashboard exists so far).
@@ -17,7 +19,7 @@ import refundHelper from '../../helper/refundHelper.js';
  * CONVERT_TZ like the rest of the backend); st_datetime is entered as IST local time by the app.
  */
 
-const MONTHLY_TARGET = 10000000; // Rs 1 Crore
+/* Targets are per RM and per month since migration 029 (helper/rmTargetHelper.js, default Rs 1 Crore). */
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -236,13 +238,20 @@ const dashboardController = {
                 next
             );
             const a = await fetchCompletedOrderAggregates(rm.user_id, w, next);
+            // month_value uses the same conditions as the Contest's achieved amount
+            const monthAchieved = num(a.month_value);
 
             return res.json({
                 success: true,
                 data: {
                     assigned_users: num(usersRows?.[0]?.assigned_users),
                     leads_converted: { available: false },
-                    incentives: { available: false },
+                    incentives: {
+                        available: true,
+                        amount: incentiveFromRevenue(monthAchieved),
+                        achieved: monthAchieved,
+                        month_label: w.label,
+                    },
                     month_label: w.label,
                     orders: {
                         month: splitTotals(a, 'month_'),
@@ -301,11 +310,20 @@ const dashboardController = {
                  WHERE user_type = 'RM' AND is_deleted = 0 AND is_verified = 1`,
                 next
             );
+            // Applicable targets (current month for the live board and the own card, previous month for the
+            // last-month board). Achieved values above are unchanged; only the divisor is per RM now.
+            const prevMonth = shiftMonth(w.year, w.month0 + 1, -1);
+            const rmIds = [...new Set([Number(rm.user_id), ...(rms || []).map((r) => Number(r.user_id))])];
+            const liveTargets = await resolveTargets(rmIds, w.year, w.month0 + 1, next);
+            const prevTargets = await resolveTargets(rmIds, prevMonth.year, prevMonth.month, next);
+            const own = liveTargets[Number(rm.user_id)];
+            const target = own.target;
+
             const valuesByRm = {};
             (perRm || []).forEach((r) => {
                 valuesByRm[r.rm_id] = { live: num(r.live_value), prev: num(r.prev_value) };
             });
-            const buildBoard = (field) =>
+            const buildBoard = (field, targets) =>
                 (rms || [])
                     .map((r) => {
                         const achievedValue = valuesByRm[r.user_id]?.[field] || 0;
@@ -313,24 +331,27 @@ const dashboardController = {
                             rm_id: Number(r.user_id),
                             name: r.full_name || r.username || `RM ${r.user_id}`,
                             achieved: achievedValue,
-                            percentage: Math.round((achievedValue / MONTHLY_TARGET) * 1000) / 10,
+                            percentage: targetPercentage(achievedValue, targets[Number(r.user_id)].target),
                             is_you: Number(r.user_id) === Number(rm.user_id),
                         };
                     })
                     .sort((a, b) => b.achieved - a.achieved || a.name.localeCompare(b.name))
                     .map((r, i) => ({ ...r, rank: i + 1 }));
-            const achieversLive = buildBoard('live');
-            const achieversPrevious = buildBoard('prev');
+            const achieversLive = buildBoard('live', liveTargets);
+            const achieversPrevious = buildBoard('prev', prevTargets);
 
             return res.json({
                 success: true,
                 data: {
-                    target: MONTHLY_TARGET,
+                    target,
+                    target_source: own.source,
                     achieved,
                     orders: num(achievedRows?.[0]?.orders),
-                    remaining: Math.max(MONTHLY_TARGET - achieved, 0),
-                    percentage: Math.round((achieved / MONTHLY_TARGET) * 1000) / 10,
-                    qualified: achieved >= MONTHLY_TARGET,
+                    remaining: remainingToTarget(achieved, target),
+                    percentage: targetPercentage(achieved, target),
+                    qualified: achieved >= target,
+                    incentive: incentiveFromRevenue(achieved),
+                    incentive_formula: INCENTIVE_FORMULA,
                     month: w.month0 + 1,
                     year: w.year,
                     month_label: w.label,
@@ -718,5 +739,18 @@ const dashboardController = {
         }
     },
 };
+
+/* The Contest's SQL pieces, shared read-only with the Admin target history (rmTargetController) so the
+ * achieved amount there is computed by exactly the same conditions. */
+export const CONTEST_SQL = Object.freeze({
+    FROM_ORDERS,
+    OWNER_RM,
+    ELIGIBLE,
+    COUNT_ELIGIBLE,
+    VALUE_ELIGIBLE,
+    CREATED_IST,
+    COMPLETED: `ot.rm_status = 'COMPLETED' AND ot.am_status = 'COMPLETED' AND ot.st_status = 'COMPLETED'`,
+    COMPLETION_DATE_IST: `IFNULL(ot.st_datetime, ${CREATED_IST})`,
+});
 
 export default dashboardController;
