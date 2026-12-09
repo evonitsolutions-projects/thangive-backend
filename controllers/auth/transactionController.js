@@ -12,6 +12,7 @@ import cmrVerificationValidator from '../../helper/cmrVerificationValidator.js';
 import duplicateOrderHelper from '../../helper/duplicateOrderHelper.js';
 import withTransaction from '../../helper/withTransaction.js';
 import thangivAllocation from '../../helper/thangivAllocationHelper.js';
+import invoiceData from '../../helper/invoiceDataHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -1113,14 +1114,14 @@ const transactionController = {
                         AND pt2.latest_payment_id = pt1.payment_id
                 ) latest_payment
                     ON latest_payment.order_id = ot.order_id
-                /* same "latest row" approach as latest_payment, limited to rows the AM wrote (am_Datetime is set by every AM payment write) */
+                /* AM verification status of the LATEST payment row (highest payment_id), same row as latest_payment.
+                 * No am_Datetime filter: a new RM payment has am_Datetime NULL and must show its own PENDING status. */
                 LEFT JOIN (
                     SELECT pa1.order_id, pa1.am_status
                     FROM payment_transactions pa1
                     INNER JOIN (
                         SELECT order_id, MAX(payment_id) AS latest_am_payment_id
                         FROM payment_transactions
-                        WHERE am_Datetime IS NOT NULL
                         GROUP BY order_id
                     ) pa2
                         ON pa2.order_id = pa1.order_id
@@ -1396,10 +1397,13 @@ const transactionController = {
                 cond += ` AND DATE(ot.created_at) <= '${value.to_date}'`;
             }
 
-            // orders whose refund + cancellation is completed leave the stage-wise lists
-            // (rm/am/st statuses are untouched; the order is still visible in reports with its refund status)
+            // A BUY order with an active or finished refund (REQUESTED, ACCEPTED, PARTIALLY_REFUNDED,
+            // REFUNDED) leaves the stage-wise lists; it is listed under Refund Summary instead. A rejected
+            // request sets refund_status back to NONE (database trigger), so the order reappears in the stage
+            // its untouched rm/am/st statuses match. SELL orders are never filtered by refund state.
+            // Reports and lists without a status filter still show every order with its refund status.
             if (value.status) {
-                cond += ` AND ot.cancellation_status <> 'COMPLETED'`;
+                cond += ` AND (ot.transaction_type <> 'BUY' OR ot.refund_status = 'NONE') AND ot.cancellation_status <> 'COMPLETED'`;
             }
 
             query += cond;
@@ -2601,6 +2605,7 @@ const transactionController = {
 
             let query = `
                 SELECT 
+                    ot.order_id,
                     ot.share_Debit_Invoice AS invoice_no,
                     ot.order_type,
                     ot.transaction_type,
@@ -2693,6 +2698,11 @@ const transactionController = {
 
             /* ------------------ Fetch Data ------------------ */
             const data = await getData(query, next);
+
+            // Final Invoice data (saved Thangiv allocation + customer demat snapshot), batched and
+            // limited to the owning customer or staff (helper/invoiceDataHelper.js).
+            const statementActor = req.user ? await ownership.getActor(req.user._id, next) : null;
+            await invoiceData.attachInvoiceData(data, statementActor, value.user_id, next);
 
             return res.json({
                 message: 'success',
@@ -2832,6 +2842,9 @@ const transactionController = {
             WHERE 1 = 1
             AND ot.rm_status NOT IN ('CANCEL', 'REJECTED')
             AND ot.cancellation_status <> 'COMPLETED'
+            /* BUY orders in an active or finished refund (refund_status not NONE) hide their payment rows;
+               a rejected request returns refund_status to NONE and the rows reappear. SELL is never filtered. */
+            AND (ot.transaction_type <> 'BUY' OR ot.refund_status = 'NONE')
         `;
 
             /* ------------------ Filters ------------------ */

@@ -136,8 +136,9 @@ const status = (key, label, extra = {}) => ({ key, label, type: 'status', ...ext
 const when = (key, label, extra = {}) => ({ key, label, type: 'date', ...extra });
 const link = (key, label, extra = {}) => ({ key, label, type: 'link', ...extra });
 
-/* latest payment row per order (RM's own add) and latest AM-written payment row per order --
- * the same two joins getStockOrderList uses for "RM Payment Status" and "AM Payment Status". */
+/* latest payment row per order -- the same joins getStockOrderList uses for "RM Payment Status"
+ * and "AM Payment Status". Both pick the highest payment_id of the order; the AM column shows that
+ * row's am_status (a new, unverified RM payment therefore shows PENDING). */
 const LATEST_PAYMENT_JOINS = `
     LEFT JOIN (
         SELECT pt1.* FROM payment_transactions pt1
@@ -147,7 +148,7 @@ const LATEST_PAYMENT_JOINS = `
     LEFT JOIN (
         SELECT pa1.order_id, pa1.am_status FROM payment_transactions pa1
         INNER JOIN (
-            SELECT order_id, MAX(payment_id) AS latest_am_payment_id FROM payment_transactions WHERE am_Datetime IS NOT NULL GROUP BY order_id
+            SELECT order_id, MAX(payment_id) AS latest_am_payment_id FROM payment_transactions GROUP BY order_id
         ) pa2 ON pa2.order_id = pa1.order_id AND pa2.latest_am_payment_id = pa1.payment_id
     ) latest_am_payment ON latest_am_payment.order_id = ot.order_id`;
 
