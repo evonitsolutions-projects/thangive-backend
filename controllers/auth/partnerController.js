@@ -5,6 +5,7 @@ import md5 from 'md5';
 import paginationQuery from '../../helper/paginationQuery.js';
 import commonFunction from '../../helper/commonFunction.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { normalizeUserNames, normalizePartnerBank } from '../../helper/textCase.js';
 import { partnerPriceError } from '../../helper/partnerPriceRule.js';
 
 /* ---------- Prospect document passwords: who may read / write them ---------- */
@@ -241,6 +242,8 @@ const partnerController = {
                PREPARE DATA
             ========================================================= */
             const dataObj = { ...req.body };
+            // Text case (2026-12-10): username first letter capital, names proper case
+            normalizeUserNames(dataObj);
 
             /* =========================================================
                BASIC VALIDATION
@@ -1355,6 +1358,8 @@ const partnerController = {
             });
 
             const dataObj = { ...req.body };
+            // Text case (2026-12-10): username first letter capital, names proper case
+            normalizeUserNames(dataObj);
 
             const { error } = schema.validate(dataObj, { abortEarly: false, allowUnknown: false });
             if (error) return next(error);
@@ -2155,6 +2160,8 @@ const partnerController = {
             let dataObj = {
                 ...req.body
             };
+            // Text case (2026-12-10): holder name, account type, bank name and branch upper case
+            normalizePartnerBank(dataObj);
 
 
             /* ------------------ Validate ------------------ */

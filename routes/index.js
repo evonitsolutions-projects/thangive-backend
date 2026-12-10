@@ -277,6 +277,7 @@ router.get('/getBankVerificationHistory', auth, bankVerificationController.getBa
 
 // Bank Account Soft Delete (Phase 7) — RM deletes their client's inactive bank accounts
 router.post('/deleteBank', auth, forms, bankVerificationController.deleteBank);
+router.get('/kycRecordPermissions', auth, bankVerificationController.getRecordPermissions);
 
 // CMR (Demat) Account Verification (Phase 3) — ST verifies/rejects customer CMR accounts
 router.post('/verifyCMR', auth, forms1, cmrVerificationController.verifyCMR);

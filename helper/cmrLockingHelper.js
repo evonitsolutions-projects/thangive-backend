@@ -33,6 +33,30 @@ const cmrLockingHelper = {
     },
 
     /**
+     * Does the customer have ANY running BUY or SELL order (any broker)? Same definition as
+     * hasActiveOrders (not completed, rejected, cancelled or fully refunded), used by the Bank Account and
+     * CMR edit / delete rules (helper/kycRecordRules.js). Unlike hasActiveOrders it does NOT swallow
+     * database errors: a failed check must refuse the change, not allow it.
+     */
+    async hasRunningOrders(user_id, next) {
+        const uid = Number(user_id);
+        if (!Number.isInteger(uid) || uid <= 0) throw new Error('Invalid user id');
+        const result = await getData(
+            `SELECT COUNT(*) as running_count
+                FROM order_transactions
+                WHERE user_id = ${uid}
+                  AND rm_status NOT IN ('REJECTED', 'CANCEL')
+                  AND am_status NOT IN ('REJECTED', 'CANCEL')
+                  AND st_status NOT IN ('REJECTED', 'CANCEL')
+                  AND NOT (rm_status = 'COMPLETED' AND am_status = 'COMPLETED' AND st_status = 'COMPLETED')
+                  AND COALESCE(cancellation_status, 'NONE') <> 'COMPLETED'`,
+            next
+        );
+        if (!Array.isArray(result)) throw new Error('Running order check failed');
+        return Number(result[0]?.running_count) > 0;
+    },
+
+    /**
      * Get active orders for user_id + broker_id (for detailed error messages)
      */
     async getActiveOrders(user_id, broker_id, next) {

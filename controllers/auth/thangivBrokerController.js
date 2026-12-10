@@ -1,3 +1,4 @@
+import { normalizeBroker } from '../../helper/textCase.js';
 import Joi from 'joi';
 import path from 'path';
 import { getData, insertData } from '../../config/index.js';
@@ -90,6 +91,8 @@ const thangivBrokerController = {
                 return next(CustomErrorHandler.alreadyExist(`A Thangiv ${value.broker_type} broker account already exists`));
             }
 
+            // Text case (2026-12-10): every text field upper case
+            normalizeBroker(value);
             const data = {
                 broker_type: value.broker_type,
                 broker_name: value.broker_name,

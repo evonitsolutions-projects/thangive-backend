@@ -2,6 +2,10 @@ import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import ownership from '../../helper/ownership.js';
+import kycRecordRules from '../../helper/kycRecordRules.js';
+import cmrLockingHelper from '../../helper/cmrLockingHelper.js';
+
+const forbidden = (message) => new CustomErrorHandler(403, message);
 
 const bankVerificationController = {
     // AM verifies or rejects a customer's bank account
@@ -177,6 +181,33 @@ const bankVerificationController = {
 
     // Soft-delete a bank account (RM can delete their client's banks)
     // Phase 7: Prevents deletion if bank is referenced by active orders
+    // Does the customer have a running order? Used by the RM and customer screens to show which Bank /
+    // CMR Edit and Delete buttons are available (the rule itself: helper/kycRecordRules.js, enforced again
+    // on every edit and delete). Customer: own id only. RM: assigned clients only.
+    async getRecordPermissions(req, res, next) {
+        try {
+            const { error, value } = Joi.object({ user_id: Joi.number().integer().required() }).validate(req.query);
+            if (error) return next(error);
+            const actor = await ownership.getActor(req.user?._id, next);
+            if (!actor || !['RM', 'user'].includes(actor.user_type)) {
+                return next(forbidden('Not allowed'));
+            }
+            if (actor.user_type === 'user') {
+                if (Number(actor.user_id) !== value.user_id) return next(forbidden('Not allowed'));
+            } else {
+                const own = await getData(
+                    `SELECT user_id FROM users WHERE user_id = ${value.user_id} AND assign_to = ${Number(actor.user_id)} AND is_deleted = 0`,
+                    next
+                );
+                if (!own || !own.length) return next(forbidden('Not your assigned client'));
+            }
+            const running = await cmrLockingHelper.hasRunningOrders(value.user_id, next);
+            return res.json({ status: true, data: { running_order: running } });
+        } catch (err) {
+            next(err);
+        }
+    },
+
     async deleteBank(req, res, next) {
         try {
             const schema = Joi.object({
@@ -187,29 +218,34 @@ const bankVerificationController = {
             const { error } = schema.validate(req.body);
             if (error) return next(error);
 
-            // Authorization: RM can delete their assigned client's banks
+            // Authorization: the assigned RM deletes their client's banks; a customer deletes their own.
             const actor = await ownership.getActor(req.user?._id, next);
-            if (!actor || actor.user_type !== 'RM') {
-                return next(CustomErrorHandler.forbidden('Only RM can delete bank accounts'));
+            if (!actor || !['RM', 'user'].includes(actor.user_type)) {
+                return next(forbidden('Only the assigned RM or the customer can delete bank accounts'));
             }
-
-            // Verify RM-client relationship
-            const clientQuery = `
-                SELECT user_id, assign_to FROM users
-                WHERE user_id = ${req.body.user_id}
-                  AND assign_to = ${req.user._id}
-                  AND is_deleted = 0
-            `;
-            const clientData = await getData(clientQuery, next);
-            if (!clientData.length) {
-                return next(CustomErrorHandler.forbidden('Bank owner is not your assigned client'));
+            if (actor.user_type === 'user') {
+                if (Number(actor.user_id) !== Number(req.body.user_id)) {
+                    return next(forbidden('You can delete only your own bank accounts'));
+                }
+            } else {
+                // Verify RM-client relationship
+                const clientQuery = `
+                    SELECT user_id, assign_to FROM users
+                    WHERE user_id = ${Number(req.body.user_id)}
+                      AND assign_to = ${Number(actor.user_id)}
+                      AND is_deleted = 0
+                `;
+                const clientData = await getData(clientQuery, next);
+                if (!clientData.length) {
+                    return next(forbidden('Bank owner is not your assigned client'));
+                }
             }
 
             // Verify bank exists and belongs to user
             const bankQuery = `
-                SELECT bank_id, user_id, is_deleted FROM user_bank_details
-                WHERE bank_id = ${req.body.bank_id}
-                  AND user_id = ${req.body.user_id}
+                SELECT bank_id, user_id, is_deleted, bank_verification_status FROM user_bank_details
+                WHERE bank_id = ${Number(req.body.bank_id)}
+                  AND user_id = ${Number(req.body.user_id)}
             `;
             const bankData = await getData(bankQuery, next);
             if (!bankData.length) {
@@ -219,6 +255,14 @@ const bankVerificationController = {
             // Check if already deleted
             if (bankData[0].is_deleted) {
                 return next(CustomErrorHandler.alreadyExist('Bank account already deleted'));
+            }
+
+            // Delete rule (helper/kycRecordRules.js): with a running order only a REJECTED bank can go
+            const perm = await kycRecordRules.permissionsFor(req.body.user_id, bankData[0].bank_verification_status, next);
+            if (!perm.canDelete) {
+                return next(CustomErrorHandler.alreadyExist(
+                    kycRecordRules.refusalMessage('delete', 'bank account', bankData[0].bank_verification_status)
+                ));
             }
 
             // Prevent deletion if bank is referenced by active orders
@@ -243,7 +287,7 @@ const bankVerificationController = {
             const deleteQuery = `
                 UPDATE user_bank_details
                 SET is_deleted = 1
-                WHERE bank_id = ${req.body.bank_id}
+                WHERE bank_id = ${Number(req.body.bank_id)}
             `;
             await insertData(deleteQuery, {}, next);
 

@@ -1,5 +1,6 @@
 import { getData, insertData } from '../config/index.js';
 import { holderChanged } from './bankHolderHelper.js';
+import { sameText } from './textCase.js';
 
 const verificationResetHelper = {
     // Check if PAN details changed (document_number or document_path)
@@ -28,11 +29,12 @@ const verificationResetHelper = {
         const old = await getData(query, next);
         if (!old.length) return false;
 
-        return old[0].bank_name !== newData.bank_name ||
+        // Capitalisation-only or spacing-only edits (text case standardization) never count as a change.
+        return !sameText(old[0].bank_name, newData.bank_name) ||
                old[0].account_no !== newData.account_no ||
-               old[0].account_type !== newData.account_type ||
+               !sameText(old[0].account_type, newData.account_type) ||
                old[0].ifsc_code !== newData.ifsc_code ||
-               old[0].branch !== newData.branch ||
+               !sameText(old[0].branch, newData.branch) ||
                old[0].statement !== newData.statement ||
                holderChanged(old[0].account_holder_name, newData);
     },
@@ -138,9 +140,10 @@ const verificationResetHelper = {
         const old = await getData(query, next);
         if (!old.length) return false;
 
+        // Capitalisation-only or spacing-only edits never count as a change.
         return old[0].broker_id != newData.broker_id ||
-               old[0].client_id !== newData.client_id ||
-               old[0].client_name !== newData.client_name ||
+               !sameText(old[0].client_id, newData.client_id) ||
+               !sameText(old[0].client_name, newData.client_name) ||
                old[0].cmr_document !== newData.cmr_document ||
                old[0].cmr_password !== newData.cmr_password;
     },

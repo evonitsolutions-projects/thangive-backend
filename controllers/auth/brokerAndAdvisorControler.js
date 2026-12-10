@@ -1,3 +1,4 @@
+import { normalizeBroker } from '../../helper/textCase.js';
 import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from "../../service/index.js";
@@ -138,6 +139,8 @@ const brokerAndAdvisorControler = {
 
             /* ------------------ Prepare Data ------------------ */
             let dataObj = { ...req.body };
+            // Text case (2026-12-10): broker name upper case (email and contact untouched)
+            normalizeBroker(dataObj);
 
             /* ------------------ Validate ------------------ */
             const { error } = brokerSchema.validate(dataObj);

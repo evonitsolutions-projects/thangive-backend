@@ -1,3 +1,4 @@
+import { normalizeUserNames, normalizeBank, normalizeCmr } from '../../helper/textCase.js';
 import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler, JwtService } from "../../service/index.js";
@@ -8,7 +9,7 @@ import ownership from '../../helper/ownership.js';
 import withTransaction from '../../helper/withTransaction.js';
 import verificationResetHelper from '../../helper/verificationReset.js';
 import kycHelper from '../../helper/kycHelper.js';
-import cmrLockingHelper from '../../helper/cmrLockingHelper.js';
+import kycRecordRules from '../../helper/kycRecordRules.js';
 import { holderRule, normalizeHolder } from '../../helper/bankHolderHelper.js';
 
 // P3b: matches the same local-helper pattern already used in refundController.js
@@ -395,6 +396,8 @@ const userController = {
                 });
 
             var dataObj = { ...req.body };
+            // Text case (2026-12-10): username first letter capital, names proper case. Saved values are normalised here too.
+            normalizeUserNames(dataObj);
 
             if (req.files?.profile?.length > 0) {
                 const file = req.files.profile[0];
@@ -629,6 +632,8 @@ const userController = {
             });
 
             var dataObj = { ...req.body };
+            // Text case (2026-12-10): username first letter capital, names proper case. Saved values are normalised here too.
+            normalizeUserNames(dataObj);
             if (req.files?.profile?.length > 0) {
                 const file = req.files.profile[0];
                 dataObj.profile = `uploads/upload/${file.filename}`;
@@ -1141,6 +1146,8 @@ const userController = {
 
             /* ------------------ Prepare Data ------------------ */
             let dataObj = { ...req.body };
+            // Text case (2026-12-10): bank name, account type, branch, account status and holder name upper case.
+            normalizeBank(dataObj);
             // Account Holder Name: trimmed before validation and stored trimmed. An omitted key is
             // left out of the UPDATE so an existing name is preserved.
             if (dataObj.account_holder_name !== undefined) {
@@ -1198,33 +1205,20 @@ const userController = {
 
             const isUpdate = !!dataObj.bank_id;
 
-            // Phase 9: Check if this specific bank_id is linked to active orders
-            // Allow edits only if status is REJECTED (correction flow)
+            // Edit rule (2026-12-10, helper/kycRecordRules.js): while the customer has a running order a
+            // VERIFIED bank account cannot be edited; PENDING and REJECTED ones can. The check uses the
+            // stored record (its own status and owner), not values from the request.
             if (isUpdate) {
-                // Check if this bank_id is used by any active orders for this user
-                const bankOrderQuery = `
-                    SELECT COUNT(*) as count
-                    FROM order_transactions
-                    WHERE user_id = ${dataObj.user_id}
-                      AND bank_id = ${dataObj.bank_id}
-                      AND NOT (rm_status IN ('REJECTED', 'CANCEL')
-                               AND am_status IN ('REJECTED', 'CANCEL')
-                               AND st_status IN ('REJECTED', 'CANCEL'))
-                      AND NOT (cancellation_status = 'COMPLETED')
-                    LIMIT 1
-                `;
-                const bankOrderResult = await getData(bankOrderQuery, next);
-                const isLocked = bankOrderResult[0]?.count > 0;
-
-                if (isLocked) {
-                    // Get current status to allow REJECTED corrections
-                    const currentQuery = `SELECT bank_verification_status FROM user_bank_details WHERE bank_id = ${dataObj.bank_id} LIMIT 1`;
-                    const current = await getData(currentQuery, next);
-                    const currentStatus = current[0]?.bank_verification_status || 'PENDING';
-
-                    if (currentStatus !== 'REJECTED') {
-                        return next(forbidden('Cannot edit bank details while active orders exist. Only REJECTED status can be corrected.'));
-                    }
+                const current = await getData(
+                    `SELECT user_id, bank_verification_status FROM user_bank_details WHERE bank_id = ${Number(dataObj.bank_id)} LIMIT 1`,
+                    next
+                );
+                if (!current || !current.length) {
+                    return next(CustomErrorHandler.notFound('Bank account not found'));
+                }
+                const perm = await kycRecordRules.permissionsFor(current[0].user_id, current[0].bank_verification_status, next);
+                if (!perm.canEdit) {
+                    return next(forbidden(kycRecordRules.refusalMessage('edit', 'bank account', current[0].bank_verification_status)));
                 }
             }
 
@@ -1294,6 +1288,8 @@ const userController = {
 
             /* ------------------ Prepare Data ------------------ */
             let dataObj = { ...req.body };
+            // Text case (2026-12-10): CMR text fields upper case.
+            normalizeCmr(dataObj);
 
             /* ------------------ Handle File Upload ------------------ */
             if (req.files?.cmr_document?.length > 0) {
@@ -1309,34 +1305,20 @@ const userController = {
                 return next(error);
             }
 
-            /* ------------------ Phase 7: CMR Locking Check (edit only) ------------------ */
+            /* ------------------ CMR edit rule (edit only, 2026-12-10, helper/kycRecordRules.js) ------------------ */
+            // While the customer has a running order a VERIFIED CMR cannot be edited; PENDING and REJECTED can.
             if (!!dataObj.cmr_id) {
-                // Fetch current CMR to check verification status and actor role
-                const currentCMRQuery = `
-                    SELECT cmr_verification_status FROM user_cmr_details
-                    WHERE cmr_id = ${dataObj.cmr_id} LIMIT 1
-                `;
-                const currentCMR = await getData(currentCMRQuery, next);
+                const currentCMR = await getData(
+                    `SELECT user_id, cmr_verification_status FROM user_cmr_details
+                     WHERE cmr_id = ${Number(dataObj.cmr_id)} LIMIT 1`,
+                    next
+                );
                 if (!currentCMR.length) {
                     return next(CustomErrorHandler.notFound('CMR not found'));
                 }
-
-                // Get actor role from JWT token
-                const actor = await ownership.getActor(req.user._id, next);
-                const actorRole = actor?.user_type || 'unknown';
-
-                // Check if edit is allowed
-                const editCheck = await cmrLockingHelper.canEditCMR(
-                    dataObj.cmr_id,
-                    dataObj.user_id,
-                    dataObj.broker_id,
-                    currentCMR[0].cmr_verification_status,
-                    actorRole,
-                    next
-                );
-
-                if (!editCheck.allowed) {
-                    return next(new CustomErrorHandler(409, editCheck.reason));
+                const perm = await kycRecordRules.permissionsFor(currentCMR[0].user_id, currentCMR[0].cmr_verification_status, next);
+                if (!perm.canEdit) {
+                    return next(new CustomErrorHandler(409, kycRecordRules.refusalMessage('edit', 'CMR account', currentCMR[0].cmr_verification_status)));
                 }
             }
 

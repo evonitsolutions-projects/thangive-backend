@@ -19,6 +19,8 @@ import { commissionPerShare, commissionDeductions } from '../../helper/commissio
  *         whose owner RM is the logged-in RM (client's assign_to, else the placing partner's assign_to,
  *         the same single-owner rule as the RM dashboard). Partners and prospects: partners assigned to the RM.
  *   AM  : everything, every report.
+ *   ADMIN: every report, organisation-wide like AM (no owner scope); the rm_id filter still works.
+ *         SM, PARTNER and customers stay refused.
  *   ST  : operational reports (orders, share-debit, partners, prospects, performance).
  *         The money reports (payments, refunds, commissions, financial) answer 403 for ST.
  *
@@ -33,17 +35,17 @@ const EXPORT_ROW_CAP = 50000;
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const REPORT_ROLES = {
-    orders: ['RM', 'AM', 'ST'],
-    otherOrders: ['RM', 'AM', 'ST'],
-    'share-debit': ['RM', 'AM', 'ST'],
-    partners: ['RM', 'AM', 'ST'],
-    prospects: ['RM', 'AM', 'ST'],
-    payments: ['RM', 'AM'],
-    refunds: ['RM', 'AM'],
-    'refund-transactions': ['RM', 'AM'],
-    commissions: ['RM', 'AM'],
-    performance: ['RM', 'AM', 'ST'],
-    financial: ['RM', 'AM'],
+    orders: ['RM', 'AM', 'ST', 'ADMIN'],
+    otherOrders: ['RM', 'AM', 'ST', 'ADMIN'],
+    'share-debit': ['RM', 'AM', 'ST', 'ADMIN'],
+    partners: ['RM', 'AM', 'ST', 'ADMIN'],
+    prospects: ['RM', 'AM', 'ST', 'ADMIN'],
+    payments: ['RM', 'AM', 'ADMIN'],
+    refunds: ['RM', 'AM', 'ADMIN'],
+    'refund-transactions': ['RM', 'AM', 'ADMIN'],
+    commissions: ['RM', 'AM', 'ADMIN'],
+    performance: ['RM', 'AM', 'ST', 'ADMIN'],
+    financial: ['RM', 'AM', 'ADMIN'],
 };
 
 /* ---------------- helpers ---------------- */
@@ -1155,7 +1157,7 @@ const reportsController = {
     async reportOptions(req, res, next) {
         try {
             const actor = await refundHelper.getActor(req.user?._id, next);
-            if (!actor || !['RM', 'AM', 'ST'].includes(actor.user_type)) {
+            if (!actor || !['RM', 'AM', 'ST', 'ADMIN'].includes(actor.user_type)) {
                 return next(new CustomErrorHandler(403, 'Your role cannot open the reports'));
             }
             const advisors = await getData(`SELECT advisor_id AS id, advisor_name AS name FROM advisor ORDER BY advisor_name`, next);

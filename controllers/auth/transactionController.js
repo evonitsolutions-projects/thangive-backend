@@ -93,7 +93,15 @@ const transactionController = {
                 // RM ownership exception: an RM may add another matching order only when every
                 // matching active order is effectively owned by that RM. Customer, ADMIN, SM,
                 // PARTNER and others get no exception (unchanged).
-                const exemptRmId = insertActor?.user_type === 'RM' ? Number(insertActor.user_id) : null;
+                // Partner Order conversion never gets the exception: the order carries a partner
+                // (addedPartnerID), a PARTNER_* origin or a partner_stock_order lead link. Any one
+                // of these marks it, so omitting a single field cannot bypass the check.
+                const isPartnerConversion =
+                    Number(dataObj.addedPartnerID || 0) > 0 ||
+                    ['PARTNER_RM_VERIFIED', 'PARTNER_ON_BEHALF'].includes(dataObj.origin_type) ||
+                    dataObj.origin_lead_type === 'partner_stock_order';
+                const exemptRmId = insertActor?.user_type === 'RM' && !isPartnerConversion
+                    ? Number(insertActor.user_id) : null;
                 const activeOrder = await duplicateOrderHelper.checkActiveOrderExists(
                     dataObj.user_id,
                     dataObj.stock_details_id,
@@ -1402,8 +1410,13 @@ const transactionController = {
             // request sets refund_status back to NONE (database trigger), so the order reappears in the stage
             // its untouched rm/am/st statuses match. SELL orders are never filtered by refund state.
             // Reports and lists without a status filter still show every order with its refund status.
+            // Exception: Buy Orders Approved (RM_COMPLETED) keeps an order whose refund was requested; only the
+            // completed-cancellation exclusion applies there (the stage conditions above still decide who is listed).
             if (value.status) {
-                cond += ` AND (ot.transaction_type <> 'BUY' OR ot.refund_status = 'NONE') AND ot.cancellation_status <> 'COMPLETED'`;
+                if (value.status !== 'RM_COMPLETED') {
+                    cond += ` AND (ot.transaction_type <> 'BUY' OR ot.refund_status = 'NONE')`;
+                }
+                cond += ` AND ot.cancellation_status <> 'COMPLETED'`;
             }
 
             query += cond;
@@ -1684,6 +1697,7 @@ const transactionController = {
                 JOIN user_cmr_details cmr
                     ON cmr.broker_id = br.broker_id
                 WHERE br.is_deleted = 0
+                  AND cmr.is_deleted = 0
                   AND cmr.user_id = ${userId}
             `;
             const brokerData = await getData(brokerQuery, next);

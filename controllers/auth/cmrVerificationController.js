@@ -2,7 +2,9 @@ import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import ownership from '../../helper/ownership.js';
-import cmrLockingHelper from '../../helper/cmrLockingHelper.js';
+import kycRecordRules from '../../helper/kycRecordRules.js';
+
+const forbidden = (message) => new CustomErrorHandler(403, message);
 
 const cmrVerificationController = {
     // ST verifies or rejects a customer's CMR (demat account)
@@ -213,29 +215,34 @@ const cmrVerificationController = {
             const { error } = schema.validate(req.body);
             if (error) return next(error);
 
-            // Authorization: RM can delete their assigned client's CMR
+            // Authorization: the assigned RM deletes their client's CMR; a customer deletes their own.
             const actor = await ownership.getActor(req.user?._id, next);
-            if (!actor || actor.user_type !== 'RM') {
-                return next(CustomErrorHandler.forbidden('Only RM can delete CMR accounts'));
+            if (!actor || !['RM', 'user'].includes(actor.user_type)) {
+                return next(forbidden('Only the assigned RM or the customer can delete CMR accounts'));
             }
-
-            // Verify RM-client relationship
-            const clientQuery = `
-                SELECT user_id, assign_to FROM users
-                WHERE user_id = ${req.body.user_id}
-                  AND assign_to = ${req.user._id}
-                  AND is_deleted = 0
-            `;
-            const clientData = await getData(clientQuery, next);
-            if (!clientData.length) {
-                return next(CustomErrorHandler.forbidden('CMR owner is not your assigned client'));
+            if (actor.user_type === 'user') {
+                if (Number(actor.user_id) !== Number(req.body.user_id)) {
+                    return next(forbidden('You can delete only your own CMR accounts'));
+                }
+            } else {
+                // Verify RM-client relationship
+                const clientQuery = `
+                    SELECT user_id, assign_to FROM users
+                    WHERE user_id = ${Number(req.body.user_id)}
+                      AND assign_to = ${Number(actor.user_id)}
+                      AND is_deleted = 0
+                `;
+                const clientData = await getData(clientQuery, next);
+                if (!clientData.length) {
+                    return next(forbidden('CMR owner is not your assigned client'));
+                }
             }
 
             // Verify CMR exists and belongs to user
             const cmrQuery = `
-                SELECT cmr_id, user_id, broker_id, is_deleted FROM user_cmr_details
-                WHERE cmr_id = ${req.body.cmr_id}
-                  AND user_id = ${req.body.user_id}
+                SELECT cmr_id, user_id, broker_id, is_deleted, cmr_verification_status FROM user_cmr_details
+                WHERE cmr_id = ${Number(req.body.cmr_id)}
+                  AND user_id = ${Number(req.body.user_id)}
             `;
             const cmrData = await getData(cmrQuery, next);
             if (!cmrData.length) {
@@ -247,16 +254,13 @@ const cmrVerificationController = {
                 return next(CustomErrorHandler.alreadyExist('CMR account already deleted'));
             }
 
-            // Phase 7: Prevent deletion if CMR is referenced by active orders
-            const deleteCheck = await cmrLockingHelper.canDeleteCMR(
-                req.body.cmr_id,
-                req.body.user_id,
-                cmrData[0].broker_id,
-                next
-            );
-
-            if (!deleteCheck.allowed) {
-                return next(CustomErrorHandler.alreadyExist(deleteCheck.reason));
+            // Delete rule (helper/kycRecordRules.js): with a running order only a REJECTED CMR can go.
+            // (This replaces the old per-broker active-order block, which also refused REJECTED records.)
+            const perm = await kycRecordRules.permissionsFor(req.body.user_id, cmrData[0].cmr_verification_status, next);
+            if (!perm.canDelete) {
+                return next(CustomErrorHandler.alreadyExist(
+                    kycRecordRules.refusalMessage('delete', 'CMR account', cmrData[0].cmr_verification_status)
+                ));
             }
 
             // Soft delete
