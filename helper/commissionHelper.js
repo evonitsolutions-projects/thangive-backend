@@ -5,14 +5,44 @@
  *   commissionPerShare   = thangive-frontend/src/utils/stockCalculations.js  calculateCommissionPerShare
  *   commissionDeductions = thangive-frontend/src/components/modals/commissionPayment.jsx
  *                          (tdsAmount, amountAfterTDS, gstAmount, payableAmount)
- * The same formula is also copied in accountsDashboardController (kept as it is). If the frontend
- * rule ever changes, all copies must change with it.
+ * accountsDashboardController now imports this function (its own copy was removed). If the frontend
+ * rule ever changes, both copies must change with it.
+ * BUY with an approval-time Website Price uses the client-approved formula (see commissionPerShare).
  *
  * Commission is gross (before TDS / GST). Per share it is rounded to 2 decimals exactly like the
  * frontend (toFixed(2)), then multiplied by the order quantity.
  */
 
-export function commissionPerShare(partnerPrice, stockPrice, transactionType) {
+/** A usable price: present, numeric and above zero (null / '' / undefined are "missing", never 0). */
+const hasPrice = (v) =>
+    v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
+
+/**
+ * Client-approved BUY formula (needs the approval-time Website Price).
+ *   PP partner price, WP website price at RM price approval, SP selling price (price_per_share)
+ *   BC = PP x 4%   D1 = WP - PP   D3 = SP - PP
+ *   Applicable base = min(BC, D1, D3);  extra = D3 - base;  commission = base + extra x 70%
+ * Returns null when D1 or D3 is negative (outside the approved rule): the caller then keeps the
+ * existing calculation. D2 = SP - WP is not used by the formula.
+ */
+function buyWithWebsitePrice(pp, wp, sp) {
+    const BC = (pp * 4) / 100;
+    const D1 = wp - pp;
+    const D3 = sp - pp;
+    if (!(D1 >= 0 && D3 >= 0)) return null;
+    const base = Math.min(BC, D1, D3);
+    const extra = D3 - base;
+    return base + (extra * 70) / 100;
+}
+
+/**
+ * Per-share commission. `websitePrice` (order_transactions.rm_approval_website_price) is read only for
+ * BUY. Without it (legacy order, SELL, NULL) or when D1 / D3 is negative, the existing formula is used.
+ * SELL: BC = PP x 4%, diff = PP - BP; diff <= BC -> diff, else BC + (diff - BC) x 70% (unchanged).
+ */
+export function commissionPerShare(partnerPrice, stockPrice, transactionType, websitePrice) {
+    const websiteOk = hasPrice(websitePrice);
+    const wp = Number(websitePrice);
     partnerPrice = Number(partnerPrice);
     stockPrice = Number(stockPrice);
 
@@ -20,7 +50,12 @@ export function commissionPerShare(partnerPrice, stockPrice, transactionType) {
     const baseCommission = (partnerPrice * 4) / 100;
     let result;
 
-    if (transactionType === 'BUY') {
+    const fromWebsite =
+        transactionType === 'BUY' && websiteOk ? buyWithWebsitePrice(partnerPrice, wp, stockPrice) : null;
+
+    if (fromWebsite !== null) {
+        result = fromWebsite;
+    } else if (transactionType === 'BUY') {
         // Buyer P - DP
         const difference = stockPrice - partnerPrice;
         if (difference >= baseCommission) {

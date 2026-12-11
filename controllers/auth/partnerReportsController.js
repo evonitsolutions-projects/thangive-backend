@@ -4,6 +4,7 @@ import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
+import websitePriceHelper from '../../helper/websitePriceHelper.js';
 import { sqlStr, likeStr } from './reportsController.js';
 
 /*
@@ -237,7 +238,7 @@ DEFS.commissions = {
     columns: [
         text('order_custom_id', 'Order ID'), when('date', 'Date'), text('client_name', 'Client'), text('company_name', 'Company'),
         status('transaction_type', 'Type'), count('quantity', 'Qty'), money('price_per_share', 'Price', { pdf: false }),
-        money('partner_price', 'Partner price', { pdf: false }), money('commission_per_share', 'Commission / share', { pdf: false }),
+        money('partner_price', 'Partner price', { pdf: false }), money('website_price', 'Website price at approval', { pdf: false }), money('commission_per_share', 'Commission / share', { pdf: false }),
         money('gross_commission', 'Commission'), status('status', 'Payout'),
         money('tds_amount', 'TDS', { pdf: false }), money('gst_amount', 'GST', { pdf: false }), money('payable_amount', 'Payable'),
         text('invoice_no', 'Partner invoice no'), status('partner_verification', 'Verified by you', { pdf: false }),
@@ -333,6 +334,7 @@ const slicePage = (rows, f, all) => (all ? rows.slice(0, EXPORT_ROW_CAP) : rows.
 async function loadCommissionRows(P, f, opts, next) {
     const hasPayDate = await colExists('partner_commission', 'payment_date', next);
     const hasInv = await colExists('order_transactions', 'commission_inv_number', next);
+    const hasWebsitePrice = await websitePriceHelper.hasColumn(next);
     const hasVerifiedAt = await colExists('order_transactions', 'partner_verified_at', next);
 
     const paidDate = hasPayDate ? `IFNULL(CAST(pc.payment_date AS DATETIME), ${IST('pc.created_at')})` : IST('pc.created_at');
@@ -354,6 +356,7 @@ async function loadCommissionRows(P, f, opts, next) {
 
     const rows = await getData(
         `SELECT ot.order_custom_id, ot.transaction_type, ot.quantity, ot.price_per_share, ot.partner_price, ot.verify,
+                ${websitePriceHelper.sql('ot', hasWebsitePrice)} AS website_price,
                 ${NAME('u')} AS client_name, sd.company_name,
                 ${FMT(dateExpr)} AS row_date, ${FMT(DONE_DT)} AS done_date,
                 pc.commission_id, pc.tds, pc.gst, pc.payment_id AS payment_ref, pc.inv_number,
@@ -370,7 +373,7 @@ async function loadCommissionRows(P, f, opts, next) {
     );
 
     return (rows || []).map((r) => {
-        const perShare = commissionPerShare(r.partner_price, r.price_per_share, r.transaction_type);
+        const perShare = commissionPerShare(r.partner_price, r.price_per_share, r.transaction_type, r.website_price);
         const gross = round2(perShare * num(r.quantity));
         const paid = !!r.commission_id;
         const ded = paid ? commissionDeductions(gross, r.tds, r.gst) : null;
@@ -384,6 +387,7 @@ async function loadCommissionRows(P, f, opts, next) {
             quantity: num(r.quantity),
             price_per_share: num(r.price_per_share),
             partner_price: num(r.partner_price),
+            website_price: r.website_price === null || r.website_price === undefined ? null : num(r.website_price),
             commission_per_share: perShare,
             gross_commission: gross,
             status: paid ? 'Paid' : 'Pending',

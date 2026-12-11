@@ -13,6 +13,7 @@ import duplicateOrderHelper from '../../helper/duplicateOrderHelper.js';
 import withTransaction from '../../helper/withTransaction.js';
 import thangivAllocation from '../../helper/thangivAllocationHelper.js';
 import invoiceData from '../../helper/invoiceDataHelper.js';
+import websitePriceHelper from '../../helper/websitePriceHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -682,7 +683,59 @@ const transactionController = {
                 }
             }
 
-            if (allocationRows) {
+            // Approval-time Website Price (migration 031). Only an RM price approval of an eligible Partner BUY
+            // order (BUY, placed through a partner, not advisor 2, not mark-as-sold). The price is read here from
+            // stock_price, never from the request, and saved in the same transaction as the RM price.
+            // SELL orders never get one. Without the column (migration not applied) nothing changes.
+            let snapshotPlan = false;
+            if (
+                dataObj.employee_type === 'RM' &&
+                !dataObj.markAsSold &&
+                dataObj.status === 'COMPLETED' &&
+                dataObj.rm_price != null &&
+                !allocationRows &&
+                (await websitePriceHelper.hasColumn(next))
+            ) {
+                const candidate = await getData(
+                    `SELECT transaction_type, addedPartnerID, advisor_id, markAsSold, verify
+                       FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} LIMIT 1`, next);
+                snapshotPlan = websitePriceHelper.isEligibleOrder(candidate?.[0]);
+            }
+
+            let priceInfo = null;
+            if (snapshotPlan) {
+                const outcome = await withTransaction(async (tx) => {
+                    const locked = await tx.getData(
+                        `SELECT transaction_type, addedPartnerID, advisor_id, markAsSold, verify, stock_details_id
+                           FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} FOR UPDATE`);
+                    const order = locked?.[0];
+                    if (!order) return { error: 'Order not found' };
+                    const toWrite = { ...updatedObject };
+                    if (websitePriceHelper.isEligibleOrder(order)) {
+                        const commissionRows = await tx.getData(
+                            `SELECT COUNT(*) AS c FROM partner_commission WHERE order_id = ${Number(dataObj.order_id)}`);
+                        // frozen once the partner verified or a commission row exists: those records must not change
+                        if (!websitePriceHelper.isFrozen(order, commissionRows?.[0]?.c)) {
+                            const found = await websitePriceHelper.latestPrice(tx.getData, order.stock_details_id);
+                            if (found) {
+                                toWrite.rm_approval_website_price = found.price;
+                                priceInfo = { source: found.source, price_date: found.price_date };
+                            } else {
+                                // no valid website price on or before today: keep the stored snapshot, invent nothing
+                                priceInfo = { source: 'NOT_AVAILABLE', price_date: null };
+                            }
+                        }
+                    }
+                    await tx.insertData(
+                        `UPDATE order_transactions SET ?
+                          WHERE order_id = ${Number(dataObj.order_id)}
+                            AND user_id = ${Number(dataObj.user_id)}
+                            AND stock_details_id = ${Number(dataObj.stock_details_id)}`, toWrite);
+                    return { ok: true, written: toWrite };
+                });
+                if (outcome.error) return next(CustomErrorHandler.badRequest(outcome.error));
+                Object.assign(updatedObject, outcome.written);
+            } else if (allocationRows) {
                 // Atomic: order row locked, ST stage + allocation saved together or not at all.
                 const outcome = await withTransaction(async (tx) => {
                     const locked = await tx.getData(
@@ -726,7 +779,10 @@ const transactionController = {
             return res.json({
                 success: true,
                 message: "Order status updated successfully",
-                data: updatedObject
+                data: updatedObject,
+                // set only for an eligible Partner BUY price approval: where the Website Price came from
+                // (TODAY, PREVIOUS date, or NOT_AVAILABLE when no valid price exists on or before today)
+                ...(priceInfo ? { website_price: priceInfo } : {})
             });
 
         } catch (error) {
@@ -987,6 +1043,8 @@ const transactionController = {
 
     async getStockOrderList(req, res, next) {
         try {
+            // approval-time Website Price (migration 031); NULL while the column does not exist
+            const hasWebsitePrice = await websitePriceHelper.hasColumn(next);
             /* ------------------ Base Query ------------------ */
             let query = `
                 SELECT
@@ -1046,6 +1104,7 @@ const transactionController = {
                     ot.st_datetime,
                     ot.am_datetime,
                     ot.partner_price AS partner_price,
+                    ${websitePriceHelper.sql('ot', hasWebsitePrice)} AS rm_approval_website_price,
                     ot.verify,
                     ot.share_Debit_Invoice,
                     ot.commission_inv_number,
@@ -1533,6 +1592,7 @@ const transactionController = {
 
     async getOrderDetails(req, res, next) {
         try {
+            const hasWebsitePrice = await websitePriceHelper.hasColumn(next);
             /* ------------------ Validation Schema ------------------ */
             const orderSchema = Joi.object({
                 order_id: Joi.number().integer().required()
@@ -1561,6 +1621,7 @@ const transactionController = {
                 ot.current_share_price AS current_share_price,
                 ot.user_share_price AS user_share_price,
                 ot.partner_price AS partner_price,
+                ${websitePriceHelper.sql('ot', hasWebsitePrice)} AS rm_approval_website_price,
                 ot.quantity,
                 ot.bank_id,
                 ot.user_quantity,

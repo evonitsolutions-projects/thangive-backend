@@ -3,6 +3,8 @@ import XLSX from 'xlsx';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { commissionPerShare } from '../../helper/commissionHelper.js';
+import websitePriceHelper from '../../helper/websitePriceHelper.js';
 
 /*
  * AM Accounts Dashboard APIs (all under /dashboard/accounts/*, token + AM role required).
@@ -140,39 +142,7 @@ async function requireAm(req, next) {
 
 const periodSchema = Joi.object({ period: Joi.string().valid('month', 'year', 'all').default('month') });
 
-/* ---------------- commission (port of frontend utils/stockCalculations.calculateCommissionPerShare) ---------------- */
-function commissionPerShare(partnerPrice, stockPrice, transactionType) {
-    partnerPrice = Number(partnerPrice);
-    stockPrice = Number(stockPrice);
-
-    // Gross Profit 1
-    const baseCommission = (partnerPrice * 4) / 100;
-    let result;
-
-    if (transactionType === 'BUY') {
-        // Buyer P - DP
-        const difference = stockPrice - partnerPrice;
-        if (difference >= baseCommission) {
-            const GP = difference - baseCommission;
-            const ExtraProfit = (GP * 70) / 100;
-            result = ExtraProfit + baseCommission;
-        } else {
-            result = difference;
-        }
-    } else if (transactionType === 'SELL') {
-        // Buyer DP - SP
-        const difference = partnerPrice - stockPrice;
-        if (difference >= baseCommission) {
-            const GP = difference - baseCommission;
-            const ExtraProfit = (GP * 70) / 100;
-            result = ExtraProfit + baseCommission;
-        } else {
-            result = difference;
-        }
-    }
-    const rounded = Number(Number(result).toFixed(2)); // the frontend rounds to 2 decimals the same way
-    return Number.isFinite(rounded) ? rounded : 0;
-}
+/* commission per share: shared with the frontend rule, see helper/commissionHelper.js (imported above) */
 
 /* partner_commission.payment_date exists only after migration 007; detect it once instead of requiring it. */
 let paymentDateColumn = null;
@@ -197,8 +167,10 @@ async function loadPartnerRows(next) {
         ? `IFNULL(DATE_FORMAT(pc.payment_date, '%Y-%m-%d 00:00:00'), ${FMT(IST('pc.created_at'))})`
         : FMT(IST('pc.created_at'));
 
+    const hasWebsitePrice = await websitePriceHelper.hasColumn(next);
     const rows = await getData(
         `SELECT ot.order_id, ot.order_custom_id, ot.transaction_type, ot.quantity, ot.price_per_share, ot.partner_price,
+                ${websitePriceHelper.sql('ot', hasWebsitePrice)} AS website_price,
                 ot.addedPartnerID AS partner_id,
                 ${NAME('p')} AS partner_name,
                 (ot.price_per_share * ot.quantity) AS business,
@@ -220,7 +192,7 @@ async function loadPartnerRows(next) {
     );
 
     return (rows || []).map((r) => {
-        const perShare = commissionPerShare(r.partner_price, r.price_per_share, r.transaction_type);
+        const perShare = commissionPerShare(r.partner_price, r.price_per_share, r.transaction_type, r.website_price);
         const paid = !!r.commission_id;
         return {
             order_id: r.order_id,

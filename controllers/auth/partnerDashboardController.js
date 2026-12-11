@@ -3,6 +3,7 @@ import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
+import websitePriceHelper from '../../helper/websitePriceHelper.js';
 
 /*
  * Partner Dashboard APIs (all under /dashboard/partner/*, token + PARTNER role required).
@@ -94,9 +95,12 @@ const COMM_ROW = `
     LEFT JOIN (SELECT order_id, MIN(commission_id) AS cid FROM partner_commission GROUP BY order_id) pcm ON pcm.order_id = ot.order_id
     LEFT JOIN partner_commission pc ON pc.commission_id = pcm.cid`;
 
+/** SQL for the approval-time Website Price of order alias `ot` (NULL before migration 031). */
+const wpExpr = async (next) => websitePriceHelper.sql('ot', await websitePriceHelper.hasColumn(next));
+
 /** Gross commission of one order (the existing formula x quantity). */
 const grossCommission = (r) =>
-    round2(commissionPerShare(r.pp, r.pps, r.t) * num(r.qty));
+    round2(commissionPerShare(r.pp, r.pps, r.t, r.wp) * num(r.qty));
 
 /* partner_commission.payment_date exists only after migration 007; detect it once. */
 let hasPaymentDate = null;
@@ -155,7 +159,7 @@ const dashboardController = {
                 next
             );
             const orders = await getData(
-                `SELECT ot.order_id, ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp,
+                `SELECT ot.order_id, ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp,
                         ${VALUE} AS val, pc.commission_id AS cid
                  FROM order_transactions ot
                  LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id ${COMM_ROW}
@@ -224,7 +228,7 @@ const dashboardController = {
             const nextY = m === 11 ? y + 1 : y;
             const rows = await getData(
                 `SELECT DATE_FORMAT(${DONE_DT}, '%Y-%m') AS ym, ot.transaction_type AS t, ot.quantity AS qty,
-                        ot.price_per_share AS pps, ot.partner_price AS pp
+                        ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp
                  FROM order_transactions ot
                  LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id
                  WHERE ot.addedPartnerID = ${P} AND ${COMM_ELIGIBLE}${rangeCond(DONE_DT, `${months[0].key}-01 00:00:00`, monthStr(nextY, (m + 1) % 12))}`,
@@ -286,7 +290,7 @@ const dashboardController = {
 
             const rows = await getData(
                 `SELECT ot.order_id, ot.order_custom_id, ot.transaction_type AS t, ot.quantity AS qty,
-                        ot.price_per_share AS pps, ot.partner_price AS pp, ${VALUE} AS val,
+                        ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp, ${VALUE} AS val,
                         ot.rm_status, ot.am_status, ot.st_status, ot.cancellation_status,
                         IFNULL(ot.markAsSold, 0) AS mas, ad.advisor_name,
                         ${NAME('u')} AS client_name, sd.company_name, pc.commission_id AS cid
@@ -358,7 +362,7 @@ const dashboardController = {
                 `SELECT pc.commission_id, pc.inv_number, pc.payment_id AS ref, pc.tds, pc.gst,
                         DATE_FORMAT(${paidDt}, '%Y-%m-%d') AS paid_on,
                         DATE_FORMAT(${DONE_DT}, '%Y-%m') AS for_ym,
-                        ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp
+                        ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp
                  ${base}
                  ORDER BY ${paidDt} DESC, pc.commission_id DESC
                  LIMIT ${Number(value.limit)}`,
