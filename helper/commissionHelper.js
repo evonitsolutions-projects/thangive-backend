@@ -99,3 +99,15 @@ export function commissionDeductions(totalCommission, tdsPercentage, gstPercenta
         payable_amount: round2(payableAmount),
     };
 }
+
+/**
+ * Rates the AM commission payment modal applies when it records a payment
+ * (thangive-frontend/src/components/modals/commissionPayment.jsx): TDS a fixed 2%, GST a fixed 18% only for a
+ * partner whose partner_financial_details.gst_compliant is 'Yes' (NULL, as stored for individuals, and 'No'
+ * give 0), and no deductions at all when the commission is zero or negative. Used ONLY to ESTIMATE the net of a
+ * commission that has not been paid yet; paid commissions always use the percentages stored on the row.
+ */
+export function estimatedDeductionRates(grossCommission, gstCompliant) {
+    if (!(Number(grossCommission) > 0)) return { tds: 0, gst: 0 };
+    return { tds: 2, gst: gstCompliant === 'Yes' ? 18 : 0 };
+}

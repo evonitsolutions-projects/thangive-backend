@@ -2,7 +2,7 @@ import Joi from 'joi';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
-import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
+import { commissionPerShare, commissionDeductions, estimatedDeductionRates } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 
 /*
@@ -25,6 +25,11 @@ import websitePriceHelper from '../../helper/websitePriceHelper.js';
  *                      old duplicate rows are never double counted), pending when it has none.
  *  - Payout amount     the amount actually payable: gross commission less TDS and GST using the percentages stored
  *                      on the partner_commission row (the arithmetic of the commission payment modal).
+ *
+ * UPDATE 2026-12-11 (Partner Dashboard change): Business Brought = eligible COMPLETED orders by completion date;
+ * Commission Earned / Paid to you / the monthly chart = NET commission PAID by the AM (a partner_commission row),
+ * by payment date (payment_date, fallback created_at in IST); Pending = completed eligible orders without a row,
+ * estimated net (rates of the AM payment modal, see estimatedDeductionRates) by completion date.
  *
  * Dates (all IST): an order is "earned" on its ST completion time (st_datetime, fallback created_at converted to
  * IST); business and the orders table use the order creation time; prospects use lead_creation_date (fallback
@@ -115,6 +120,12 @@ async function paymentDateExists(next) {
     return hasPaymentDate;
 }
 
+/** SQL date of the AM commission payment (payment_date, fallback created_at in IST); needs the pc join. */
+async function paidDateSql(next) {
+    const withDate = await paymentDateExists(next);
+    return withDate ? `IFNULL(pc.payment_date, DATE(${IST('pc.created_at')}))` : `DATE(${IST('pc.created_at')})`;
+}
+
 /** Stage of an order as the partner sees it. */
 function stageOf(r) {
     if (r.rm_status === 'REJECTED' || r.am_status === 'REJECTED' || r.st_status === 'REJECTED') return { label: 'Rejected', tone: 'closed' };
@@ -151,29 +162,57 @@ const dashboardController = {
                  WHERE ot.addedPartnerID = ${P} AND ${COMPLETED_ALL}${rangeCond(DONE_DT, w.start, w.end)}`,
                 next
             );
+            // Business Brought: eligible COMPLETED orders only (same eligibility as the commission list), by completion date
             const business = await getData(
                 `SELECT ot.transaction_type AS t, COUNT(*) AS c, IFNULL(SUM(${VALUE}), 0) AS v
                  FROM order_transactions ot
-                 WHERE ot.addedPartnerID = ${P} AND ${NOT_CLOSED}${rangeCond(CREATED_IST, w.start, w.end)}
+                 LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id
+                 WHERE ot.addedPartnerID = ${P} AND ${COMM_ELIGIBLE}${rangeCond(DONE_DT, w.start, w.end)}
                  GROUP BY ot.transaction_type`,
                 next
             );
-            const orders = await getData(
-                `SELECT ot.order_id, ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp,
-                        ${VALUE} AS val, pc.commission_id AS cid
-                 FROM order_transactions ot
-                 LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id ${COMM_ROW}
-                 WHERE ot.addedPartnerID = ${P} AND ${COMM_ELIGIBLE}${rangeCond(DONE_DT, w.start, w.end)}`,
+            const wp = await wpExpr(next);
+            const paidDt = await paidDateSql(next);
+            // Commission paid by the AM (a commission row exists), by payment date. Net = gross less TDS and GST
+            // with the percentages stored on the row.
+            const paidRows = await getData(
+                `SELECT ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp, ${wp} AS wp,
+                        pc.tds AS tds, pc.gst AS gst
+                 FROM order_transactions ot ${COMM_ROW}
+                 WHERE ot.addedPartnerID = ${P} AND pc.commission_id IS NOT NULL${rangeCond(paidDt, w.start, w.end)}`,
                 next
             );
+            // Pending: completed eligible orders without a commission row, by completion date, estimated net
+            const pendingRows = await getData(
+                `SELECT ot.transaction_type AS t, ot.quantity AS qty, ot.price_per_share AS pps, ot.partner_price AS pp, ${wp} AS wp
+                 FROM order_transactions ot
+                 LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id ${COMM_ROW}
+                 WHERE ot.addedPartnerID = ${P} AND ${COMM_ELIGIBLE} AND pc.commission_id IS NULL${rangeCond(DONE_DT, w.start, w.end)}`,
+                next
+            );
+            const fin = await getData(
+                `SELECT gst_compliant FROM partner_financial_details
+                 WHERE user_id = ${P} AND IFNULL(is_deleted, 0) = 0 ORDER BY partner_financial_id DESC LIMIT 1`,
+                next
+            );
+            // the estimate needs the partner's financial record (GST status); without it no rate is invented
+            const ratesAvailable = !!(fin && fin.length);
+            const gstCompliant = ratesAvailable ? fin[0].gst_compliant : null;
 
-            let earned = 0, paid = 0, valueSum = 0;
-            (orders || []).forEach((r) => {
-                const c = grossCommission(r);
-                earned += c;
-                valueSum += num(r.val);
-                if (r.cid) paid += c;
+            let net = 0, grossPaid = 0, tdsSum = 0, gstSum = 0;
+            (paidRows || []).forEach((r) => {
+                const g = grossCommission(r);
+                const d = commissionDeductions(g, r.tds, r.gst);
+                grossPaid += g; net += d.payable_amount; tdsSum += d.tds_amount; gstSum += d.gst_amount;
             });
+            let pendingGross = 0, pendingNet = 0;
+            (pendingRows || []).forEach((r) => {
+                const g = grossCommission(r);
+                pendingGross += g;
+                const rt = estimatedDeductionRates(g, gstCompliant);
+                pendingNet += commissionDeductions(g, rt.tds, rt.gst).payable_amount;
+            });
+            const pendingEstimate = ratesAvailable ? round2(pendingNet) : null;
             const biz = { BUY: { c: 0, v: 0 }, SELL: { c: 0, v: 0 } };
             (business || []).forEach((r) => { if (biz[r.t]) biz[r.t] = { c: num(r.c), v: round2(r.v) }; });
 
@@ -192,13 +231,21 @@ const dashboardController = {
                         sell_orders: biz.SELL.c,
                     },
                     commission: {
-                        earned: round2(earned),
-                        orders: (orders || []).length,
-                        paid: round2(paid),
-                        pending: round2(earned - paid),
-                        paid_orders: (orders || []).filter((r) => r.cid).length,
-                        // average commission as a percentage of the value of the orders it was earned on
-                        rate_pct: valueSum > 0 ? round2((earned / valueSum) * 100) : null,
+                        // NET commission paid by the AM in the period (by payment date)
+                        earned: round2(net),
+                        paid: round2(net),
+                        paid_orders: (paidRows || []).length,
+                        gross_paid: round2(grossPaid),
+                        // actual deductions inside that payment (already subtracted from `earned`)
+                        tds_amount: round2(tdsSum),
+                        gst_amount: round2(gstSum),
+                        // completed, eligible, not yet paid (by completion date); net is an ESTIMATE, null when the
+                        // partner has no financial record to take the GST status from
+                        pending: pendingEstimate,
+                        pending_gross: round2(pendingGross),
+                        pending_orders: (pendingRows || []).length,
+                        pending_estimate_available: ratesAvailable,
+                        total: pendingEstimate === null ? null : round2(net + pendingEstimate),
                     },
                 },
             });
@@ -209,7 +256,7 @@ const dashboardController = {
 
     /* ---------------------------------------------------------------
      * GET /dashboard/partner/monthly-commission
-     * Last 6 IST calendar months of gross commission, buy and sell separately (by completion month).
+     * Last 6 IST calendar months of NET commission paid by the AM, buy and sell separately (by payment month).
      * --------------------------------------------------------------- */
     async partnerMonthlyCommission(req, res, next) {
         try {
@@ -226,19 +273,21 @@ const dashboardController = {
                 months.push({ key: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`, label: MONTH_SHORT[d.getUTCMonth()], buy: 0, sell: 0, orders: 0 });
             }
             const nextY = m === 11 ? y + 1 : y;
+            // Net commission PAID by the AM, grouped by the payment month (payment_date, fallback created_at in IST)
+            const paidDt = await paidDateSql(next);
             const rows = await getData(
-                `SELECT DATE_FORMAT(${DONE_DT}, '%Y-%m') AS ym, ot.transaction_type AS t, ot.quantity AS qty,
-                        ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp
-                 FROM order_transactions ot
-                 LEFT JOIN advisor ad ON ad.advisor_id = ot.advisor_id
-                 WHERE ot.addedPartnerID = ${P} AND ${COMM_ELIGIBLE}${rangeCond(DONE_DT, `${months[0].key}-01 00:00:00`, monthStr(nextY, (m + 1) % 12))}`,
+                `SELECT DATE_FORMAT(${paidDt}, '%Y-%m') AS ym, ot.transaction_type AS t, ot.quantity AS qty,
+                        ot.price_per_share AS pps, ot.partner_price AS pp, ${await wpExpr(next)} AS wp,
+                        pc.tds AS tds, pc.gst AS gst
+                 FROM order_transactions ot ${COMM_ROW}
+                 WHERE ot.addedPartnerID = ${P} AND pc.commission_id IS NOT NULL${rangeCond(paidDt, `${months[0].key}-01 00:00:00`, monthStr(nextY, (m + 1) % 12))}`,
                 next
             );
             const byKey = Object.fromEntries(months.map((x) => [x.key, x]));
             (rows || []).forEach((r) => {
                 const slot = byKey[r.ym];
                 if (!slot) return;
-                const c = grossCommission(r);
+                const c = commissionDeductions(grossCommission(r), r.tds, r.gst).payable_amount;
                 if (r.t === 'BUY') slot.buy += c; else slot.sell += c;
                 slot.orders += 1;
             });

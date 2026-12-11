@@ -97,6 +97,8 @@ router.get('/dashboard/rm/mark-as-sold-orders', auth, dashboardController.rmMark
 router.get('/dashboard/rm/partner-orders', auth, dashboardController.rmPartnerOrders);
 router.get('/dashboard/rm/orders-summary', auth, dashboardController.rmOrdersSummary);
 router.get('/dashboard/rm/month-on-month', auth, dashboardController.rmMonthOnMonth);
+router.get('/dashboard/rm/kyc-verification', auth, dashboardController.rmKycVerification);
+router.get('/dashboard/rm/month-refunds', auth, dashboardController.rmMonthRefunds);
 
 // Dashboard APIs (AM Accounts dashboard; the AM role is checked inside from the users table)
 // Partner dashboard APIs: read-only, PARTNER role checked inside, always limited to the caller's own data

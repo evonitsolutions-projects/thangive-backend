@@ -6,6 +6,7 @@ import md5 from 'md5';
 import paginationQuery from '../../helper/paginationQuery.js';
 import commonFunction from '../../helper/commonFunction.js';
 import ownership from '../../helper/ownership.js';
+import leadUserAssignment from '../../helper/leadUserAssignment.js';
 import withTransaction from '../../helper/withTransaction.js';
 import verificationResetHelper from '../../helper/verificationReset.js';
 import kycHelper from '../../helper/kycHelper.js';
@@ -629,6 +630,8 @@ const userController = {
                 whatsapp_number: Joi.string().allow("").optional(),
                 phone_number: Joi.string().required(),
                 profile: Joi.string().optional(),
+                // Partner lead the new user comes from. The partner id is NEVER taken from the request.
+                partener_order_id: Joi.number().integer().positive().optional(),
             });
 
             var dataObj = { ...req.body };
@@ -642,6 +645,10 @@ const userController = {
             // ------------------ Validate ------------------
             const { error } = schema.validate(dataObj ?? {});
             if (error) return next(error);
+
+            // partener_order_id is not a users column: take it out before any SET ? query
+            const leadId = dataObj.partener_order_id ? Number(dataObj.partener_order_id) : null;
+            delete dataObj.partener_order_id;
 
             /* P3a: for RM callers, assign_to and created_id MUST come from the JWT, not the body.
              * ADMIN / SM callers may continue to send explicit values (left as-is).
@@ -660,6 +667,19 @@ const userController = {
 
             const isUpdate = !!dataObj.user_id;  // 👈 true if user_id present
             const condition = isUpdate ? ` AND user_id != '${dataObj.user_id}'` : "";
+
+            // ------------------ Partner lead (immediate Partner assignment) ------------------
+            // Only for creating a NEW user. Partner id comes from the lead row, never from the body.
+            if (leadId) {
+                if (isUpdate) {
+                    return next(CustomErrorHandler.badRequest('A partner lead can only be used when creating a new user'));
+                }
+                if (!(await leadUserAssignment.historyReasonSupported(next))) {
+                    return next(new CustomErrorHandler(503, 'Partner lead user creation is not available: database migration 032 (or 013) has not been applied'));
+                }
+                // Early check (also gives the clear 404 / 403 / 400); repeated under a row lock inside the transaction.
+                leadUserAssignment.checkLead(await leadUserAssignment.loadLead(leadId, next), rmActor, dataObj);
+            }
 
             // ------------------ Duplicate Email / Phone / WhatsApp Check ------------------
             // Only a VERIFIED, non-deleted row counts as a real duplicate block —
@@ -786,10 +806,20 @@ const userController = {
                 query = `INSERT INTO users SET ?`;
             }
 
-            const result = await insertData(query, dataObj, next);
-
-            if (result.insertId) {
-                dataObj.user_id = result.insertId;
+            let partnerAssignment = null;
+            if (leadId && query === `INSERT INTO users SET ?`) {
+                // New user from a partner lead: user + assign_partner + history in ONE transaction.
+                const created = await leadUserAssignment.createUserFromLead({ leadId, actor: rmActor, userRow: dataObj });
+                dataObj.user_id = created.userId;
+                dataObj.assign_partner = created.partnerId;
+                partnerAssignment = { status: 'ASSIGNED', partner_id: created.partnerId };
+            } else {
+                const result = await insertData(query, dataObj, next);
+                if (result.insertId) {
+                    dataObj.user_id = result.insertId;
+                }
+                // A reactivated (soft-deleted) user keeps whatever partner it had: never overwritten here.
+                if (leadId) partnerAssignment = { status: 'SKIPPED_REACTIVATED_USER' };
             }
 
             delete dataObj.password;
@@ -797,7 +827,8 @@ const userController = {
             return res.json({
                 success: true,
                 message: isUpdate ? "User updated successfully" : "User registered successfully",
-                data: dataObj
+                data: dataObj,
+                ...(partnerAssignment ? { partner_assignment: partnerAssignment } : {})
             });
 
         } catch (error) {

@@ -410,7 +410,7 @@ const PARTNER_DONE = `(pfd.aadhar_status = 'Verified' AND pfd.pan_status = 'Veri
     AND pfd.stamp_signature_status = 'Verified' AND pfd.franchise_status = 'Verified'
     AND EXISTS (SELECT 1 FROM partner_bank_information pb WHERE pb.user_id = pu.user_id AND pb.verification_status = 'Verified'))`;
 const PARTNER_BANK = `EXISTS (SELECT 1 FROM partner_bank_information pb2 WHERE pb2.user_id = pu.user_id AND pb2.verification_status = 'Verified')`;
-const P_PROSPECTS = `(SELECT COUNT(*) FROM partner_prospects pr WHERE pr.user_id = pu.user_id AND pr.is_deleted = 0)`;
+const P_PROSPECTS = `(SELECT COUNT(*) FROM partner_prospects pr WHERE pr.user_id = pu.user_id AND pr.is_deleted = 0 AND pr.lead_type = 'Prospects')`;
 const P_ORDERS = `(SELECT COUNT(*) FROM partner_stock_orders pso WHERE pso.user_id = pu.user_id)`;
 const P_DEALS = `(SELECT COUNT(*) FROM order_transactions ot WHERE ot.addedPartnerID = pu.user_id AND NOT ${CLOSED})`;
 const P_BUSINESS = `(SELECT IFNULL(SUM(${VALUE}), 0) FROM order_transactions ot WHERE ot.addedPartnerID = pu.user_id AND NOT ${CLOSED})`;
@@ -519,36 +519,39 @@ const PR_ORDERS = `(SELECT COUNT(*) FROM partner_stock_orders pso WHERE pso.part
 DEFS.prospects = {
     title: 'Prospect Reports',
     notes: [
-        'Shows all prospects added by partners: potential clients, their contact info, and the stocks they are interested in.',
-        'Lead type shows whether they are prospects, new leads, or already converted to paying clients. Lead status tracks the conversation status.',
-        'Filter by lead type, lead status, partner, or RM. See how many stocks each prospect is interested in and how many orders they have placed.',
+        'Shows only partner prospects (lead type Prospects): potential clients, their contact info, and the stocks they are interested in. New Lead and Converted records are not part of this report.',
+        'Lead status tracks the conversation status.',
+        'Filter by lead status, partner, or RM. See how many stocks each prospect is interested in and how many orders they have placed.',
         'Use this to monitor prospect progress and ensure follow-ups are on schedule.',
     ],
     columns: [
-        count('partner_prospect_id', 'ID'), when('lead_date', 'Lead date'), text('partner_name', 'Partner'),
+        text('prospect_id', 'Prospect ID'), when('lead_date', 'Lead date'), text('partner_name', 'Partner'),
         text('client_name', 'Client / firm'), status('client_type', 'Client type', { pdf: false }), text('phone', 'Phone', { pdf: false }),
         text('email', 'Email', { pdf: false }), status('lead_type', 'Lead type'), status('lead_status', 'Lead status'),
         when('followup_date', 'Follow-up'), count('stocks_count', 'Stocks'), text('stock_names', 'Stock names', { pdf: false }),
         count('orders_count', 'Orders'), text('rm_name', 'RM', { pdf: false }),
     ],
     joi: {
-        lead_type: en('Prospects', 'Converted', 'New Lead'), lead_status: en('Prospects', 'Deal Closed', 'Not Interested', 'In discussion'),
+        lead_status: en('Prospects', 'Deal Closed', 'Not Interested', 'In discussion'),
         partner_id: idNum(), rm_id: idNum(),
     },
     from: `FROM partner_prospects pr
     JOIN users pu ON pu.user_id = pr.user_id
     LEFT JOIN users rm ON rm.user_id = COALESCE(pu.partner_rm_id, pu.assign_to)`,
-    select: `pr.partner_prospect_id AS partner_prospect_id,
+    // Prospect ID = prospect_custom_id (migration 019); the numeric id is shown only if that column does not exist.
+    needs: [['partner_prospects', 'prospect_custom_id', 'custom_id']],
+    selectFn: (has) => `${has.custom_id ? 'COALESCE(pr.prospect_custom_id, CAST(pr.partner_prospect_id AS CHAR))' : 'CAST(pr.partner_prospect_id AS CHAR)'} AS prospect_id,
         DATE_FORMAT(COALESCE(pr.lead_creation_date, DATE(pr.created_at)), '%Y-%m-%d') AS lead_date, ${NAME('pu')} AS partner_name,
         pr.client_firm_name AS client_name, pr.client_type AS client_type, pr.phone AS phone, pr.email AS email,
         pr.lead_type AS lead_type, pr.lead_status AS lead_status, DATE_FORMAT(pr.followup_date, '%Y-%m-%d') AS followup_date,
         ${PR_STOCKS} AS stocks_count, ${PR_STOCK_NAMES} AS stock_names, ${PR_ORDERS} AS orders_count, ${NAME('rm')} AS rm_name`,
     dateExpr: `TIMESTAMP(COALESCE(pr.lead_creation_date, DATE(pr.created_at)))`,
-    baseWhere: `pr.is_deleted = 0`,
+    // Only real Prospects: New Lead, Converted, NULL and every other lead type are excluded (lists, totals, summary, exports).
+    baseWhere: `pr.is_deleted = 0 AND pr.lead_type = 'Prospects'`,
     scope: (actor) => (actor.user_type === 'RM' ? `COALESCE(pu.partner_rm_id, pu.assign_to) = ${Number(actor.user_id)}` : null),
     search: ['pr.client_firm_name', 'pr.phone', 'pr.email', NAME('pu')],
+    searchFn: (has) => ['pr.client_firm_name', 'pr.phone', 'pr.email', NAME('pu'), ...(has.custom_id ? ['pr.prospect_custom_id'] : [])],
     filters: (f, actor) => [
-        f.lead_type && `pr.lead_type = ${sqlStr(f.lead_type)}`,
         f.lead_status && `pr.lead_status = ${sqlStr(f.lead_status)}`,
         f.partner_id && `pr.user_id = ${Number(f.partner_id)}`,
         f.rm_id && actor.user_type !== 'RM' && `COALESCE(pu.partner_rm_id, pu.assign_to) = ${Number(f.rm_id)}`,
@@ -556,9 +559,6 @@ DEFS.prospects = {
     orderBy: 'pr.partner_prospect_id DESC',
     summary: [
         count('total', 'Prospects', { expr: 'COUNT(*)' }),
-        count('type_prospects', 'Lead type: Prospects', { expr: `IFNULL(SUM(pr.lead_type = 'Prospects'), 0)` }),
-        count('type_new', 'Lead type: New Lead', { expr: `IFNULL(SUM(pr.lead_type = 'New Lead'), 0)` }),
-        count('type_converted', 'Lead type: Converted', { expr: `IFNULL(SUM(pr.lead_type = 'Converted'), 0)` }),
         count('deal_closed', 'Deal Closed', { expr: `IFNULL(SUM(pr.lead_status = 'Deal Closed'), 0)` }),
         count('in_discussion', 'In discussion', { expr: `IFNULL(SUM(pr.lead_status = 'In discussion'), 0)` }),
         count('not_interested', 'Not Interested', { expr: `IFNULL(SUM(pr.lead_status = 'Not Interested'), 0)` }),

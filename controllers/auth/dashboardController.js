@@ -738,6 +738,223 @@ const dashboardController = {
             next(error);
         }
     },
+
+    /* ---------------------------------------------------------------
+     * GET /dashboard/rm/kyc-verification?type=all|user|partner&page=&per_page=
+     * PAN / Bank / CMR verification of the RM's running orders (same ownership, eligibility and
+     * running-stage rules as /running-orders). Read-only.
+     *   PAN  = the customer's active PAN document (worst status if several).
+     *   Bank = the customer-level status (same rule as kycHelper.getKYCStatus): any active bank
+     *          REJECTED -> REJECTED; all VERIFIED -> VERIFIED; otherwise PENDING; no active bank ->
+     *          NOT UPLOADED. Independent of the order's selected bank; deleted banks are ignored.
+     *   CMR  = the customer's active CMRs (crm_status Active, not deleted) of the order's broker;
+     *          worst status if several.
+     *   NOT UPLOADED = no applicable record; NOT SELECTED (CMR only) = the customer has CMRs but
+     *   none for this order's broker.
+     * --------------------------------------------------------------- */
+    async rmKycVerification(req, res, next) {
+        try {
+            const rm = await requireRm(req, next);
+            if (!rm) return;
+
+            const { error, value } = Joi.object({
+                type: Joi.string().valid('all', 'user', 'partner').default('all'),
+                page: Joi.number().integer().min(1).default(1),
+                per_page: Joi.number().integer().min(1).max(50).default(5),
+            }).validate(req.query);
+            if (error) return next(error);
+
+            const typeCond =
+                value.type === 'partner'
+                    ? ' AND ot.addedPartnerID IS NOT NULL'
+                    : value.type === 'user'
+                        ? ' AND ot.addedPartnerID IS NULL'
+                        : '';
+
+            const inner = `
+                SELECT
+                    ot.order_id, ot.order_custom_id, ot.transaction_type, ot.user_id, ot.bank_id, ot.broker_id,
+                    (ot.addedPartnerID IS NOT NULL) AS is_partner,
+                    TRIM(CONCAT_WS(' ', u.first_name, u.middle_name, u.last_name)) AS client_name,
+                    u.username AS client_username,
+                    TRIM(CONCAT_WS(' ', p.first_name, p.middle_name, p.last_name)) AS partner_name,
+                    sd.company_name,
+                    ${BUCKET} AS bucket
+                ${FROM_ORDERS}
+                JOIN stock_details sd ON sd.stock_details_id = ot.stock_details_id
+                WHERE ${OWNER_RM} = ${Number(rm.user_id)}
+                  AND ${COUNT_ELIGIBLE}${typeCond}`;
+            const RUNNING = `('PENDING', 'APPROVED', 'PAYMENT_PENDING', 'SHARE_TRANSFER')`;
+
+            const totalRows = await getData(
+                `SELECT COUNT(*) AS c FROM (${inner}) x WHERE x.bucket IN ${RUNNING}`,
+                next
+            );
+            const total = num(totalRows?.[0]?.c);
+            const totalPages = Math.max(1, Math.ceil(total / value.per_page));
+            const page = Math.min(value.page, totalPages);
+            const offset = (page - 1) * value.per_page;
+
+            // worst status first: REJECTED 3, PENDING 2 (also an empty status), VERIFIED 1
+            const rank = (col) => `CASE IFNULL(${col}, 'PENDING') WHEN 'REJECTED' THEN 3 WHEN 'VERIFIED' THEN 1 ELSE 2 END`;
+            const rows = await getData(
+                `SELECT x.*,
+                    (SELECT MAX(${rank('ud.pan_verification_status')}) FROM user_documents ud
+                      WHERE ud.user_id = x.user_id AND ud.document_name = 'PAN' AND IFNULL(ud.is_deleted, 0) = 0) AS pan_rank,
+                    (SELECT MAX(${rank('ub.bank_verification_status')}) FROM user_bank_details ub
+                      WHERE ub.user_id = x.user_id AND IFNULL(ub.is_deleted, 0) = 0) AS bank_rank,
+                    (SELECT MAX(${rank('uc.cmr_verification_status')}) FROM user_cmr_details uc
+                      WHERE uc.user_id = x.user_id AND uc.broker_id = x.broker_id AND x.broker_id IS NOT NULL
+                        AND IFNULL(uc.is_deleted, 0) = 0 AND uc.crm_status = 'Active') AS cmr_rank,
+                    EXISTS (SELECT 1 FROM user_cmr_details uc WHERE uc.user_id = x.user_id
+                        AND IFNULL(uc.is_deleted, 0) = 0 AND uc.crm_status = 'Active') AS has_cmr
+                 FROM (${inner}) x
+                 WHERE x.bucket IN ${RUNNING}
+                 ORDER BY x.order_id DESC
+                 LIMIT ${offset}, ${Number(value.per_page)}`,
+                next
+            );
+
+            const label = (r) => ({ 1: 'VERIFIED', 2: 'PENDING', 3: 'REJECTED' }[Number(r)] || null);
+            const resolved = (rankValue, hasAny) => label(rankValue) || (num(hasAny) ? 'NOT SELECTED' : 'NOT UPLOADED');
+
+            return res.json({
+                success: true,
+                data: {
+                    type: value.type,
+                    total,
+                    page,
+                    per_page: value.per_page,
+                    total_pages: totalPages,
+                    rows: (rows || []).map((r) => {
+                        return {
+                            order_id: r.order_id,
+                            order_custom_id: r.order_custom_id,
+                            client_name: r.client_name || r.client_username || '-',
+                            is_partner: !!num(r.is_partner),
+                            partner_name: r.partner_name || null,
+                            company_name: r.company_name,
+                            transaction_type: r.transaction_type,
+                            pan_status: label(r.pan_rank) || 'NOT UPLOADED',
+                            bank_status: label(r.bank_rank) || 'NOT UPLOADED',
+                            cmr_status: resolved(r.cmr_rank, r.has_cmr),
+                        };
+                    }),
+                },
+            });
+        } catch (error) {
+            next(error);
+        }
+    },
+
+    /* ---------------------------------------------------------------
+     * GET /dashboard/rm/month-refunds?limit=
+     * Refund requests raised this IST calendar month on the RM's own BUY orders. One row per request
+     * (rejected ones included). Read-only.
+     *   requested = refund_requests.refundable_amount when stored (set when the AM accepts); a Pending
+     *               or Accepted request without one uses the order's AM-confirmed received total
+     *               (amount_is_live = true); a Rejected request without one has no amount (null).
+     *   refunded  = REFUNDED slots of THAT request only (separate subquery, no join multiplication).
+     *   pending   = max(0, requested - refunded) for Pending / Accepted; 0 for Rejected / Completed.
+     *   cards     = sums over non-rejected requests, in integer paise.
+     * --------------------------------------------------------------- */
+    async rmMonthRefunds(req, res, next) {
+        try {
+            const rm = await requireRm(req, next);
+            if (!rm) return;
+
+            const { error, value } = Joi.object({
+                limit: Joi.number().integer().min(1).max(200).default(15),
+            }).validate(req.query);
+            if (error) return next(error);
+
+            const w = monthWindows();
+            const rows = await getData(
+                `SELECT rr.refund_request_id, rr.order_id, ot.order_custom_id, rr.status AS request_status,
+                        rr.requested_datetime, rr.refundable_amount,
+                        (ot.addedPartnerID IS NOT NULL) AS is_partner,
+                        TRIM(CONCAT_WS(' ', u.first_name, u.middle_name, u.last_name)) AS client_name,
+                        u.username AS client_username,
+                        sd.company_name,
+                        (SELECT IFNULL(SUM(pt.amount), 0) FROM payment_transactions pt
+                          WHERE pt.order_id = rr.order_id AND pt.am_status = 'RECEVIED') AS live_received,
+                        (SELECT IFNULL(SUM(rt.amount), 0) FROM refund_transactions rt
+                          WHERE rt.refund_request_id = rr.refund_request_id AND rt.status = 'REFUNDED') AS refunded
+                 FROM refund_requests rr
+                 JOIN order_transactions ot ON ot.order_id = rr.order_id
+                 JOIN users u ON u.user_id = ot.user_id
+                 LEFT JOIN users p ON p.user_id = ot.addedPartnerID
+                 JOIN stock_details sd ON sd.stock_details_id = ot.stock_details_id
+                 WHERE ot.transaction_type = 'BUY'
+                   AND ${OWNER_RM} = ${Number(rm.user_id)}
+                   AND rr.requested_datetime >= '${w.start}' AND rr.requested_datetime < '${w.next}'
+                 ORDER BY rr.requested_datetime DESC, rr.refund_request_id DESC`,
+                next
+            );
+
+            const toC = refundHelper.toCents;
+            const fromC = refundHelper.fromCents;
+            let requestedC = 0;
+            let refundedC = 0;
+            let pendingC = 0;
+
+            const list = (rows || []).map((r) => {
+                const status = r.request_status;
+                const active = status === 'Pending' || status === 'Accepted';
+                const stored = r.refundable_amount !== null && r.refundable_amount !== undefined;
+                let reqC = null;
+                let live = false;
+                if (stored) reqC = toC(r.refundable_amount);
+                else if (active) { reqC = toC(r.live_received); live = true; }
+                const refC = toC(r.refunded);
+                const penC = active ? Math.max(0, (reqC || 0) - refC) : 0;
+
+                if (status !== 'Rejected') {
+                    requestedC += reqC || 0;
+                    refundedC += refC;
+                    pendingC += penC;
+                }
+
+                let statusLabel = status;
+                if (status === 'Accepted') {
+                    // fully paid out but the request not yet closed (trigger lag) reads as Refunded
+                    statusLabel = refC > 0 ? (penC > 0 ? 'Partially Refunded' : 'Refunded') : 'Accepted';
+                } else if (status === 'Completed') statusLabel = 'Refunded';
+
+                return {
+                    refund_request_id: r.refund_request_id,
+                    order_id: r.order_id,
+                    order_custom_id: r.order_custom_id,
+                    client_name: r.client_name || r.client_username || '-',
+                    is_partner: !!num(r.is_partner),
+                    company_name: r.company_name,
+                    requested_datetime: r.requested_datetime,
+                    requested_amount: reqC === null ? null : fromC(reqC),
+                    amount_is_live: live,
+                    refunded_amount: fromC(refC),
+                    pending_amount: fromC(penC),
+                    request_status: status,
+                    status_label: statusLabel,
+                };
+            });
+
+            return res.json({
+                success: true,
+                data: {
+                    month_label: w.label,
+                    total: list.length,
+                    cards: {
+                        requested: fromC(requestedC),
+                        refunded: fromC(refundedC),
+                        pending: fromC(pendingC),
+                    },
+                    rows: list.slice(0, Number(value.limit)),
+                },
+            });
+        } catch (error) {
+            next(error);
+        }
+    },
 };
 
 /* The Contest's SQL pieces, shared read-only with the Admin target history (rmTargetController) so the

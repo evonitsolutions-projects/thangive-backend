@@ -155,38 +155,36 @@ const PR_ORDERS = `(SELECT COUNT(*) FROM partner_stock_orders pso WHERE pso.part
 DEFS.prospects = {
     title: 'My Prospects',
     columns: [
-        count('partner_prospect_id', 'ID'), when('lead_date', 'Lead date'), text('client_name', 'Client / firm'),
+        text('prospect_id', 'Prospect ID'), when('lead_date', 'Lead date'), text('client_name', 'Client / firm'),
         status('client_type', 'Client type', { pdf: false }), text('phone', 'Phone', { pdf: false }), text('email', 'Email', { pdf: false }),
         status('lead_type', 'Lead type'), status('lead_status', 'Lead status'), when('followup_date', 'Follow-up'),
         count('stocks_count', 'Stocks'), text('stock_names', 'Stock names', { pdf: false }), count('orders_count', 'Orders'),
     ],
     joi: {
-        lead_type: en('Prospects', 'Converted', 'New Lead'),
         lead_status: en('Prospects', 'Deal Closed', 'Not Interested', 'In discussion'),
     },
     from: () => `FROM partner_prospects pr`,
-    select: `pr.partner_prospect_id AS partner_prospect_id,
+    needs: [['partner_prospects', 'prospect_custom_id', 'custom_id']],
+    selectFn: (has) => `${has.custom_id ? 'COALESCE(pr.prospect_custom_id, CAST(pr.partner_prospect_id AS CHAR))' : 'CAST(pr.partner_prospect_id AS CHAR)'} AS prospect_id,
         DATE_FORMAT(COALESCE(pr.lead_creation_date, DATE(pr.created_at)), '%Y-%m-%d') AS lead_date,
         pr.client_firm_name AS client_name, pr.client_type AS client_type, pr.phone AS phone, pr.email AS email,
         pr.lead_type AS lead_type, pr.lead_status AS lead_status, DATE_FORMAT(pr.followup_date, '%Y-%m-%d') AS followup_date,
         ${PR_STOCKS} AS stocks_count, ${PR_STOCK_NAMES} AS stock_names, ${PR_ORDERS} AS orders_count`,
     dateExpr: `TIMESTAMP(COALESCE(pr.lead_creation_date, DATE(pr.created_at)))`,
-    scope: (P) => `pr.user_id = ${P} AND pr.is_deleted = 0`,
+    // Only real Prospects (lead type Prospects); New Lead, Converted and NULL are excluded everywhere.
+    scope: (P) => `pr.user_id = ${P} AND pr.is_deleted = 0 AND pr.lead_type = 'Prospects'`,
     search: ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES],
+    searchFn: (has) => ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES, ...(has.custom_id ? ['pr.prospect_custom_id'] : [])],
     filters: (f) => [
-        f.lead_type && `pr.lead_type = ${sqlStr(f.lead_type)}`,
         f.lead_status && `pr.lead_status = ${sqlStr(f.lead_status)}`,
     ],
     orderBy: 'pr.partner_prospect_id DESC',
     notes: [
-        'Your own prospects. Document paths and passwords are not part of this report.',
+        'Your own prospects (lead type Prospects only). Document paths and passwords are not part of this report.',
         'The date filter uses the lead creation date.',
     ],
     summary: [
         count('total', 'Prospects', { expr: 'COUNT(*)' }),
-        count('open', 'Lead type: Prospects', { expr: `IFNULL(SUM(pr.lead_type = 'Prospects'), 0)` }),
-        count('converted', 'Lead type: Converted', { expr: `IFNULL(SUM(pr.lead_type = 'Converted'), 0)` }),
-        count('new_lead', 'Lead type: New Lead', { expr: `IFNULL(SUM(pr.lead_type = 'New Lead'), 0)` }),
         count('deal_closed', 'Deal closed', { expr: `IFNULL(SUM(pr.lead_status = 'Deal Closed'), 0)` }),
         count('orders', 'Orders', { expr: `IFNULL(SUM(${PR_ORDERS}), 0)` }),
     ],
@@ -296,19 +294,22 @@ DEFS['monthly-summary'] = {
 };
 
 /* ---------------- SQL engine (orders, prospects, converted clients) ---------------- */
-function sqlWhere(def, f, P) {
+function sqlWhere(def, f, P, has = {}) {
     const conds = ['1 = 1'];
     const scope = def.scope(P);
     if (scope) conds.push(scope);
     if (f.start) conds.push(`${def.dateExpr} >= ${sqlStr(f.start)}`);
     if (f.end) conds.push(`${def.dateExpr} < ${sqlStr(f.end)}`);
-    if (f.search) conds.push(`(${def.search.map((e) => `${e} LIKE ${likeStr(f.search)}`).join(' OR ')})`);
+    if (f.search) conds.push(`(${(def.searchFn ? def.searchFn(has) : def.search).map((e) => `${e} LIKE ${likeStr(f.search)}`).join(' OR ')})`);
     def.filters(f).forEach((c) => c && conds.push(c));
     return conds.map((c) => `(${c})`).join(' AND ');
 }
 
 async function runSqlReport(def, f, P, all, next) {
-    const where = sqlWhere(def, f, P);
+    const has = {};
+    for (const [table, column, key] of def.needs || []) has[key] = await colExists(table, column, next);
+    const where = sqlWhere(def, f, P, has);
+    const select = def.selectFn ? def.selectFn(has) : def.select;
     const from = def.from(P);
     const totalRows = await getData(`SELECT COUNT(*) AS c ${from} WHERE ${where}`, next);
     const total = num(totalRows?.[0]?.c);
@@ -316,7 +317,7 @@ async function runSqlReport(def, f, P, all, next) {
     const limit = all ? EXPORT_ROW_CAP : f.per_page;
     const offset = all ? 0 : (f.page - 1) * f.per_page;
     const rows = await getData(
-        `SELECT ${def.select} ${from} WHERE ${where} ORDER BY ${def.orderBy} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`,
+        `SELECT ${select} ${from} WHERE ${where} ORDER BY ${def.orderBy} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`,
         next
     );
     const sum = sumRows?.[0] || {};
