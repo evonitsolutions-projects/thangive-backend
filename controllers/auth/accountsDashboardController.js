@@ -3,7 +3,7 @@ import XLSX from 'xlsx';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
-import { commissionPerShare } from '../../helper/commissionHelper.js';
+import { commissionPerShare, commissionDeductions, estimatedDeductionRates } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 
 /*
@@ -23,7 +23,11 @@ import websitePriceHelper from '../../helper/websitePriceHelper.js';
  *                       (AM-received payments - already refunded) of the order.
  *  Partner payouts    Commission of completed partner orders, using the SAME formula as the
  *                       frontend utils/stockCalculations.calculateCommissionPerShare (ported below,
- *                       gross, before TDS and GST). Paid = the order has a partner_commission row,
+ *                       gross). Every amount shown is NET, after TDS and GST: paid orders use the
+ *                       percentages stored on the commission row; pending orders are ESTIMATED with the
+ *                       Partner Dashboard rule (estimatedDeductionRates). A pending order of a partner
+ *                       without a financial record cannot be estimated: it stays counted, has no
+ *                       amount and is reported separately. Paid = the order has a partner_commission row,
  *                       Pending = it has none. Eligible orders are the ones the partner commission
  *                       list shows: all three stages COMPLETED, not mark-as-sold, not cancelled through
  *                       the refund flow, and not a BUY with OTHER advisor (special orders not counted).
@@ -175,7 +179,7 @@ async function loadPartnerRows(next) {
                 ${NAME('p')} AS partner_name,
                 (ot.price_per_share * ot.quantity) AS business,
                 ${FMT(`IFNULL(ot.st_datetime, ${IST('ot.created_at')})`)} AS done_date,
-                pc.commission_id, pc.payment_id AS commission_ref, pc.inv_number,
+                pc.commission_id, pc.payment_id AS commission_ref, pc.inv_number, pc.tds, pc.gst,
                 CASE WHEN pc.commission_id IS NULL THEN NULL ELSE ${paidDate} END AS paid_date
          FROM order_transactions ot
          JOIN users p ON p.user_id = ot.addedPartnerID
@@ -191,9 +195,25 @@ async function loadPartnerRows(next) {
         next
     );
 
+    // GST status for the pending estimate: the partner's latest active financial record
+    const financial = await getData(
+        `SELECT user_id, gst_compliant FROM partner_financial_details
+         WHERE IFNULL(is_deleted, 0) = 0 ORDER BY partner_financial_id DESC`,
+        next
+    );
+    const gstByPartner = new Map();
+    (financial || []).forEach((f) => { if (!gstByPartner.has(f.user_id)) gstByPartner.set(f.user_id, f.gst_compliant); });
+
     return (rows || []).map((r) => {
         const perShare = commissionPerShare(r.partner_price, r.price_per_share, r.transaction_type, r.website_price);
         const paid = !!r.commission_id;
+        const gross = round2(perShare * Number(r.quantity || 0));
+        let deductions = null; // null = pending and not estimable
+        if (paid) deductions = commissionDeductions(gross, r.tds, r.gst);
+        else if (gstByPartner.has(r.partner_id)) {
+            const rates = estimatedDeductionRates(gross, gstByPartner.get(r.partner_id));
+            deductions = commissionDeductions(gross, rates.tds, rates.gst);
+        }
         return {
             order_id: r.order_id,
             order_custom_id: r.order_custom_id,
@@ -201,7 +221,10 @@ async function loadPartnerRows(next) {
             partner_id: r.partner_id,
             partner_name: r.partner_name,
             business: num(r.business),
-            commission: round2(perShare * Number(r.quantity || 0)),
+            gross,
+            commission: deductions ? deductions.payable_amount : null, // net
+            tds_amount: deductions ? deductions.tds_amount : 0,
+            gst_amount: deductions ? deductions.gst_amount : 0,
             paid,
             // paid orders are dated by the commission payment, pending ones by the order completion
             date: paid ? r.paid_date : r.done_date,
@@ -276,14 +299,22 @@ async function refundTotals(start, end, next) {
 }
 
 function partnerTotals(partnerRows, start, end) {
-    const out = { paid: { count: 0, amount: 0 }, pending: { count: 0, amount: 0 } };
+    const empty = () => ({ count: 0, amount: 0, gross: 0, tds_amount: 0, gst_amount: 0 });
+    const out = { paid: empty(), pending: { ...empty(), unestimated_count: 0, unestimated_gross: 0 } };
     partnerInRange(partnerRows, start, end).forEach((r) => {
         const bucket = r.paid ? out.paid : out.pending;
         bucket.count += 1;
+        if (r.commission === null) {
+            bucket.unestimated_count += 1;
+            bucket.unestimated_gross += r.gross;
+            return;
+        }
         bucket.amount += r.commission;
+        bucket.gross += r.gross;
+        bucket.tds_amount += r.tds_amount;
+        bucket.gst_amount += r.gst_amount;
     });
-    out.paid.amount = round2(out.paid.amount);
-    out.pending.amount = round2(out.pending.amount);
+    [out.paid, out.pending].forEach((b) => Object.keys(b).forEach((k) => { if (!k.endsWith('count')) b[k] = round2(b[k]); }));
     return out;
 }
 
@@ -417,7 +448,7 @@ function partnerTxnRows(partnerRows, w) {
         mode: null,
         ref: r.ref || null,
         date: r.date,
-        status: r.paid ? 'Paid' : 'Pending payout',
+        status: r.paid ? 'Paid' : r.commission === null ? 'Pending payout (not estimated)' : 'Pending payout (estimated)',
         status_key: r.paid ? 'done' : 'pending',
     }));
 }
@@ -519,7 +550,7 @@ const accountsDashboardController = {
             const partnerRows = await loadPartnerRows(next);
             partnerInRange(partnerRows, rangeStart, w.end).forEach((r) => {
                 const m = byKey[String(r.date).slice(0, 7)];
-                if (m) m.partner += r.commission;
+                if (m) m.partner += r.commission || 0;
             });
 
             months.forEach((m) => {
@@ -602,13 +633,19 @@ const accountsDashboardController = {
             rows.forEach((r) => {
                 const p = map.get(r.partner_id) || {
                     partner_id: r.partner_id, partner: r.partner_name || `Partner ${r.partner_id}`,
-                    buy_business: 0, sell_business: 0, commission: 0, paid: 0, pending: 0, paid_orders: 0, pending_orders: 0,
+                    buy_business: 0, sell_business: 0, gross: 0, commission: 0, paid: 0, pending: 0, paid_orders: 0, pending_orders: 0,
+                    unestimated_orders: 0,
                 };
                 if (r.transaction_type === 'BUY') p.buy_business += r.business;
                 else p.sell_business += r.business;
-                p.commission += r.commission;
+                p.gross += r.gross;
+                p.commission += r.commission || 0;
                 if (r.paid) { p.paid += r.commission; p.paid_orders += 1; }
-                else { p.pending += r.commission; p.pending_orders += 1; }
+                else {
+                    p.pending += r.commission || 0;
+                    p.pending_orders += 1;
+                    if (r.commission === null) p.unestimated_orders += 1;
+                }
                 map.set(r.partner_id, p);
             });
 
@@ -620,8 +657,10 @@ const accountsDashboardController = {
                         partner: p.partner,
                         buy_business: round2(p.buy_business),
                         sell_business: round2(p.sell_business),
-                        // effective rate = commission / (buy + sell business); 0 when there is no business
-                        rate: business > 0 ? Math.round((p.commission / business) * 10000) / 100 : 0,
+                        // effective rate = gross commission / (buy + sell business); 0 when there is no business
+                        rate: business > 0 ? Math.round((p.gross / business) * 10000) / 100 : 0,
+                        gross: round2(p.gross),
+                        unestimated_orders: p.unestimated_orders,
                         commission: round2(p.commission),
                         paid: round2(p.paid),
                         pending: round2(p.pending),
@@ -635,6 +674,7 @@ const accountsDashboardController = {
             const sellTotal = sum('sell_business');
             const commissionTotal = sum('commission');
             const business = buyTotal + sellTotal;
+            const grossTotal = sum('gross');
 
             return res.json({
                 success: true,
@@ -644,10 +684,11 @@ const accountsDashboardController = {
                     totals: {
                         buy_business: buyTotal,
                         sell_business: sellTotal,
-                        rate: business > 0 ? Math.round((commissionTotal / business) * 10000) / 100 : 0,
+                        rate: business > 0 ? Math.round((grossTotal / business) * 10000) / 100 : 0,
                         commission: commissionTotal,
                         paid: sum('paid'),
                         pending: sum('pending'),
+                        unestimated_orders: partners.reduce((n, p) => n + p.unestimated_orders, 0),
                     },
                 },
             });
@@ -753,7 +794,7 @@ const accountsDashboardController = {
                 'Order ID': r.order_id || '-',
                 'Client': r.client,
                 'Transaction Type': r.type,
-                'Amount': r.amount,
+                'Amount': r.amount === null ? 'Not available' : r.amount,
                 'Payment Mode': r.mode || '-',
                 'UTR / Reference': r.ref || '-',
                 'Transaction Date': r.date || '-',
