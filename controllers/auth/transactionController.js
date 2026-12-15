@@ -14,6 +14,7 @@ import withTransaction from '../../helper/withTransaction.js';
 import thangivAllocation from '../../helper/thangivAllocationHelper.js';
 import invoiceData from '../../helper/invoiceDataHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
+import stInventory from '../../helper/stInventoryHelper.js';
 
 const transactionController = {
     async addUpdateOrder(req, res, next) {
@@ -288,6 +289,9 @@ const transactionController = {
             /* ------------------ Insert / Update ------------------ */
             let query = '';
             if (dataObj.order_id) {
+                // an order with posted inventory movements must not change (quantity, price, dates, stages)
+                const postedCount = await withTransaction((tx) => stInventory.postedMovementCount(tx.getData, dataObj.order_id));
+                stInventory.assertChangeAllowed(postedCount, null);
                 query = `UPDATE order_transactions SET ? WHERE order_id = ${dataObj.order_id}`;
                 dataObj.updated_on = new Date();
             } else {
@@ -495,6 +499,31 @@ const transactionController = {
                 }
             }
 
+            /* ------------------ POSTED INVENTORY GUARD ------------------ */
+            // Once ST completion has posted client movements to the stock ledger, nothing that would
+            // invalidate them (any RM change, an ST re-submission, an AM / ST status other than COMPLETED) is allowed.
+            let postedStEdit = false; // ST edit of remark / document on an order whose movements are already posted
+            try {
+                const { posted, postedDate } = await withTransaction(async (tx) => {
+                    const n = await stInventory.postedMovementCount(tx.getData, dataObj.order_id);
+                    return { posted: n, postedDate: n ? await stInventory.postedMovementDate(tx.getData, dataObj.order_id) : null };
+                });
+                stInventory.assertChangeAllowed(posted, {
+                    employee_type: dataObj.employee_type, status: dataObj.status,
+                    st_date: dataObj.st_datetime, posted_date: postedDate,
+                });
+                postedStEdit = posted > 0 && dataObj.employee_type === 'ST';
+                // a posted order never takes a new Thangiv account or quantity
+                if (postedStEdit && (
+                    (dataObj.thangiv_broker_type != null && String(dataObj.thangiv_broker_type).trim() !== '') ||
+                    (dataObj.nsdl_quantity != null && String(dataObj.nsdl_quantity).trim() !== '') ||
+                    (dataObj.cdsl_quantity != null && String(dataObj.cdsl_quantity).trim() !== ''))) {
+                    throw new CustomErrorHandler(409, 'Inventory has already been posted for this order. The Thangiv account and quantities can no longer be changed.');
+                }
+            } catch (guardErr) {
+                return next(guardErr);
+            }
+
             /* ------------------ REFUND GUARD ------------------ */
             // refund_status is independent of rm/am/st status. While a refund is active (or finished)
             // no stage can be changed, and an RM cannot cancel/reject a BUY order that already has an
@@ -614,6 +643,14 @@ const transactionController = {
                 updatedObject.am_status = dataObj.status;
                 if (dataObj.am_datetime != null) {
                     updatedObject.am_datetime = dataObj.am_datetime;
+                }
+            } else if (dataObj.employee_type === 'ST' && postedStEdit) {
+                // posted order: only the remark and the share-debit document may change. Status, date,
+                // quantity, account, stock are untouched, and no CMR / KYC re-check or completion hook runs.
+                if (req.files?.share_Debit?.length > 0) updatedObject.share_Debit_Path = dataObj.share_Debit_Path;
+                if (dataObj.remark != null) updatedObject.remark = dataObj.remark;
+                if (Object.keys(updatedObject).length === 0) {
+                    return res.json({ success: true, message: 'Nothing to update', data: {} });
                 }
             } else if (dataObj.employee_type === 'ST') {
                 if (req.files?.share_Debit?.length > 0) {
@@ -738,22 +775,45 @@ const transactionController = {
             } else if (allocationRows) {
                 // Atomic: order row locked, ST stage + allocation saved together or not at all.
                 const outcome = await withTransaction(async (tx) => {
+                    // the LOCKED order row is the source of truth for quantity, price and type
                     const locked = await tx.getData(
-                        `SELECT st_status FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} FOR UPDATE`);
+                        `SELECT order_id, order_custom_id, user_id, stock_details_id, transaction_type, advisor_id,
+                                quantity, price_per_share, markAsSold, st_status
+                           FROM order_transactions WHERE order_id = ${Number(dataObj.order_id)} FOR UPDATE`);
                     if (!locked?.length) return { error: 'Order not found' };
-                    if (locked[0].st_status === 'COMPLETED') return { error: 'Share transfer is already completed for this order.' };
+                    const lockedOrder = locked[0];
+                    if (lockedOrder.st_status === 'COMPLETED') return { error: 'Share transfer is already completed for this order.' };
+                    if (!thangivAllocation.requiresAllocation(lockedOrder)) return { error: 'This order does not need a Thangiv account allocation. Reload and try again.' };
+                    const accounts = await tx.getData(
+                        `SELECT thangiv_broker_id, broker_type, broker_name, broker_custom_id, client_id, client_name
+                           FROM thangiv_brokers`);
+                    const rebuilt = thangivAllocation.buildAllocations(lockedOrder, {
+                        thangiv_broker_type: dataObj.thangiv_broker_type,
+                        nsdl_quantity: dataObj.nsdl_quantity,
+                        cdsl_quantity: dataObj.cdsl_quantity,
+                    }, accounts);
+                    if (rebuilt.error) return { error: rebuilt.error };
                     await tx.insertData(
                         `UPDATE order_transactions SET ?
                           WHERE order_id = ${Number(dataObj.order_id)}
                             AND user_id = ${Number(dataObj.user_id)}
                             AND stock_details_id = ${Number(dataObj.stock_details_id)}`, updatedObject);
-                    for (const r of allocationRows) {
-                        await tx.insertData(`INSERT INTO order_thangiv_allocations SET ?`, {
+                    const inserted = [];
+                    for (const r of rebuilt.rows) {
+                        const res2 = await tx.insertData(`INSERT INTO order_thangiv_allocations SET ?`, {
                             order_id: Number(dataObj.order_id),
                             ...r,
                             recorded_by: dataObj.employee_id,
                         });
+                        inserted.push({ ...r, allocation_id: res2.insertId });
                     }
+                    // inventory ledger (only when the cutover switch is set; the switch is NULL today)
+                    await stInventory.postOrderMovements(tx, {
+                        order: lockedOrder,
+                        allocations: inserted,
+                        stDatetime: dataObj.st_datetime,
+                        actorId: req.user?._id,
+                    });
                     return { ok: true };
                 });
                 if (outcome.error) return next(CustomErrorHandler.badRequest(outcome.error));
@@ -770,7 +830,7 @@ const transactionController = {
             // actorId uses employee_id (the body-supplied acting staff id), matching
             // this handler's existing trust model (the RM-assignment check above
             // already trusts employee_id the same way).
-            try {
+            if (!postedStEdit) try {
                 await completionHook.onOrderFullyCompleted(dataObj.order_id, dataObj.employee_id);
             } catch (hookErr) {
                 console.error('[completionHook] updateOrderStatus call failed:', hookErr.message);

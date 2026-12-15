@@ -2,6 +2,8 @@ import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import CustomErrorHandler from '../../service/CustomErrorHandler.js';
 import paginationQuery from '../../helper/paginationQuery.js';
+import withTransaction from '../../helper/withTransaction.js';
+import inventoryHelper from '../../helper/stockInventoryHelper.js';
 
 
 const stocksControllers = {
@@ -80,6 +82,9 @@ const stocksControllers = {
 
             if (result.insertId) {
                 dataObj.stock_details_id = result.insertId;
+                // default zero inventory for the new stock (best effort: the first use initialises it anyway)
+                try { await withTransaction((tx) => inventoryHelper.ensureZeroInit(tx, { stockId: result.insertId })); }
+                catch (e) { if (e?.code !== 'ER_NO_SUCH_TABLE') console.error('Zero initialisation of the new stock failed:', e?.message); }
             }
 
             return res.json({

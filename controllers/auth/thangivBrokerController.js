@@ -4,6 +4,8 @@ import path from 'path';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import ownership from '../../helper/ownership.js';
+import withTransaction from '../../helper/withTransaction.js';
+import inventoryHelper from '../../helper/stockInventoryHelper.js';
 
 /*
  * Thangiv Brokers master (Thangiv's own NSDL / CDSL demat accounts).
@@ -79,8 +81,24 @@ const thangivBrokerController = {
                 return next(CustomErrorHandler.badRequest('Please upload the CMR document'));
             }
             if (isUpdate) {
-                const cur = await getData(`SELECT thangiv_broker_id FROM thangiv_brokers WHERE thangiv_broker_id = ${Number(value.thangiv_broker_id)}`, next);
+                const cur = await getData(`SELECT thangiv_broker_id, broker_type FROM thangiv_brokers WHERE thangiv_broker_id = ${Number(value.thangiv_broker_id)}`, next);
                 if (!cur?.length) return next(CustomErrorHandler.notFound('Thangiv broker not found'));
+                // Account type is frozen once the account has opening stock or inventory movements
+                if (cur[0].broker_type !== value.broker_type) {
+                    const bid = Number(value.thangiv_broker_id);
+                    let used = 0;
+                    try {
+                        const u = await withTransaction((tx) => tx.getData(
+                            `SELECT (SELECT COUNT(*) FROM stock_inventory_init WHERE thangiv_broker_id = ${bid})
+                                  + (SELECT COUNT(*) FROM stock_ledger WHERE thangiv_broker_id = ${bid}) AS n`));
+                        used = Number(u?.[0]?.n || 0);
+                    } catch (e) {
+                        if (e?.code !== 'ER_NO_SUCH_TABLE') throw e; // inventory tables not installed: nothing can be in use
+                    }
+                    if (used > 0) {
+                        return next(new CustomErrorHandler(409, 'The account type cannot be changed because opening stock or inventory movements already exist for this account. Other details can still be edited.'));
+                    }
+                }
             }
 
             // One account per type (also enforced by UNIQUE(broker_type))
@@ -111,6 +129,9 @@ const thangivBrokerController = {
                     data.created_by = actor.user_id;
                     const r = await insertData(`INSERT INTO thangiv_brokers SET ?`, data, next);
                     id = r.insertId;
+                    // a newly configured Demat account is initialised with zero for every stock (best effort: first use also does it)
+                    try { await withTransaction((tx) => inventoryHelper.ensureZeroInit(tx, { actorId: actor.user_id })); }
+                    catch (e) { if (e?.code !== 'ER_NO_SUCH_TABLE') console.error('Zero initialisation for the new account failed:', e?.message); }
                 }
             } catch (e) {
                 if (e && (e.code === 'ER_DUP_ENTRY' || e.errno === 1062)) {

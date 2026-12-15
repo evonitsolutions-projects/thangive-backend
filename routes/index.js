@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController, rmTargetController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController, rmTargetController, vendorController, stockInventoryController, vendorPurchaseController, stockReportsController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -55,6 +55,28 @@ router.get('/admin/rm-targets', auth, rmTargetController.getRmTargets);
 router.post('/admin/rm-targets', auth, forms, rmTargetController.setRmTarget);
 router.get('/admin/rm-targets/history', auth, rmTargetController.getRmTargetHistory);
 router.get('/admin/rm-targets/log', auth, rmTargetController.getRmTargetLog);
+// Vendor Master (ADMIN only, role checked in the controller; no delete route)
+router.get('/vendors', auth, vendorController.getVendors);
+router.post('/vendor', auth, forms, vendorController.addUpdateVendor);
+router.get('/vendor-purchases', auth, vendorPurchaseController.getPurchases);
+router.get('/vendor-purchases/options', auth, vendorPurchaseController.getOptions);
+router.post('/vendor-purchase', auth, forms, vendorPurchaseController.savePurchase);
+router.post('/vendor-purchase/confirm', auth, forms, vendorPurchaseController.confirmReceipt);
+router.post('/vendor-purchase/cancel', auth, forms, vendorPurchaseController.cancelPurchase);
+router.post('/vendor-purchase/reverse', auth, forms, vendorPurchaseController.reversePurchase);
+// Stock inventory core (roles checked in the controller: ADMIN, availability also ST; balances change only through the ledger triggers)
+router.get('/stock-inventory', auth, stockInventoryController.getInventory);
+router.get('/stock-inventory/stock-options', auth, stockInventoryController.getStockOptions);
+router.get('/stock-inventory/availability', auth, stockInventoryController.getAvailability);
+router.get('/stock-inventory/reconcile', auth, stockInventoryController.reconcile);
+router.post('/stock-inventory/opening', auth, forms, stockInventoryController.saveOpening);
+router.post('/stock-inventory/adjustment', auth, forms, stockInventoryController.saveAdjustment);
+// Stock Inventory Report and Stock Transaction Report (ADMIN only, read only)
+router.get('/stock-reports/options', auth, stockReportsController.stockReportOptions);
+router.get('/stock-reports/inventory', auth, stockReportsController.stockInventoryReport);
+router.get('/stock-reports/inventory/export', auth, stockReportsController.stockInventoryExport);
+router.get('/stock-reports/transactions', auth, stockReportsController.stockTransactionsReport);
+router.get('/stock-reports/transactions/export', auth, stockReportsController.stockTransactionsExport);
 router.post('/advisor', auth, forms, brokerAndAdvisorControler.addUpdateAdvisor);
 router.get('/advisor', auth, brokerAndAdvisorControler.getAdvisor);
 

@@ -23,3 +23,7 @@ export { default as cmrVerificationController } from './auth/cmrVerificationCont
 export { default as cmrDetailsController } from './auth/cmrDetailsController.js'
 export { default as thangivBrokerController } from './auth/thangivBrokerController.js';
 export { default as rmTargetController } from './auth/rmTargetController.js';
+export { default as vendorController } from './auth/vendorController.js';
+export { default as stockInventoryController } from './auth/stockInventoryController.js';
+export { default as vendorPurchaseController } from './auth/vendorPurchaseController.js';
+export { default as stockReportsController } from './auth/stockReportsController.js';
