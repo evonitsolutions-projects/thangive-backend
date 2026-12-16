@@ -16,6 +16,25 @@ import invoiceData from '../../helper/invoiceDataHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 import stInventory from '../../helper/stInventoryHelper.js';
 
+/* Once any payment entry exists, the order's RM price and quantity are locked. */
+const PRICE_QTY_LOCKED = 'A payment entry exists for this order. RM Price and RM Quantity cannot be changed.';
+async function paymentPriceLock(orderId, price, quantity) {
+    let failure = null;
+    const rows = await getData(
+        `SELECT ot.price_per_share, ot.quantity FROM order_transactions ot
+          WHERE ot.order_id = ${Number(orderId)}
+            AND EXISTS (SELECT 1 FROM payment_transactions pt WHERE pt.order_id = ot.order_id)`,
+        (error) => { failure = error; }
+    );
+    if (failure) throw failure;
+    if (!rows?.length) return { locked: false, changed: false };
+    const differs = (sent, stored, step) => sent != null && !(Math.abs(Number(sent) - Number(stored)) < step);
+    return {
+        locked: true,
+        changed: differs(price, rows[0].price_per_share, 0.005) || differs(quantity, rows[0].quantity, 0.00005),
+    };
+}
+
 const transactionController = {
     async addUpdateOrder(req, res, next) {
         try {
@@ -292,6 +311,8 @@ const transactionController = {
                 // an order with posted inventory movements must not change (quantity, price, dates, stages)
                 const postedCount = await withTransaction((tx) => stInventory.postedMovementCount(tx.getData, dataObj.order_id));
                 stInventory.assertChangeAllowed(postedCount, null);
+                const lock = await paymentPriceLock(dataObj.order_id, dataObj.price_per_share, dataObj.quantity);
+                if (lock.changed) return next(new CustomErrorHandler(409, PRICE_QTY_LOCKED));
                 query = `UPDATE order_transactions SET ? WHERE order_id = ${dataObj.order_id}`;
                 dataObj.updated_on = new Date();
             } else {
@@ -607,6 +628,13 @@ const transactionController = {
 
                         if (dataObj.rm_price != null) {
                             updatedObject.price_per_share = dataObj.rm_price;
+                        }
+
+                        const lock = await paymentPriceLock(dataObj.order_id, dataObj.rm_price, dataObj.rm_qty);
+                        if (lock.changed) return next(new CustomErrorHandler(409, PRICE_QTY_LOCKED));
+                        if (lock.locked) {
+                            delete updatedObject.quantity;
+                            delete updatedObject.price_per_share;
                         }
                     }
 
@@ -2296,10 +2324,30 @@ const transactionController = {
             let previousAmStatus = null;
             if (dataObj.payment_id) {
                 const prevRows = await getData(
-                    `SELECT order_id, am_status FROM payment_transactions WHERE payment_id = ${Number(dataObj.payment_id)} LIMIT 1`,
+                    `SELECT pt.order_id, pt.am_status, ot.transaction_type,
+                            (SELECT MAX(x.payment_id) FROM payment_transactions x WHERE x.order_id = pt.order_id) AS latest_payment_id
+                       FROM payment_transactions pt
+                       LEFT JOIN order_transactions ot ON ot.order_id = pt.order_id
+                      WHERE pt.payment_id = ${Number(dataObj.payment_id)} LIMIT 1`,
                     next
                 );
                 previousAmStatus = prevRows && prevRows.length ? prevRows[0].am_status : null;
+
+                /* AM edit of a BUY payment: PENDING always, RECEVIED only the latest entry, NOT_RECEIVED never.
+                   BUY is read from the stored row, not from the request. */
+                const prev = prevRows?.[0];
+                if (dataObj.employee_type === 'AM' && prev?.transaction_type === 'BUY') {
+                    if (prev.order_id !== Number(dataObj.order_id)) {
+                        return next(CustomErrorHandler.badRequest("Payment does not belong to this order"));
+                    }
+                    if (prev.am_status === 'NOT_RECEIVED') {
+                        return next(new CustomErrorHandler(409, "A NOT_RECEIVED payment cannot be edited."));
+                    }
+                    if (prev.am_status === 'RECEVIED' && Number(prev.latest_payment_id) !== Number(dataObj.payment_id)) {
+                        return next(new CustomErrorHandler(409, "Only the latest received payment of this order can be edited."));
+                    }
+                }
+
                 if (
                     (dataObj.status === 'NOT_RECEIVED' || previousAmStatus === 'NOT_RECEIVED') &&
                     prevRows[0].order_id !== Number(dataObj.order_id)

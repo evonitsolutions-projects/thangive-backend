@@ -165,7 +165,7 @@ async function hasPaymentDateColumn(next) {
  * Every eligible partner order once (the commission row is picked with MIN(commission_id), so old
  * duplicate commission rows can never double count), with its commission worked out in JS.
  */
-async function loadPartnerRows(next) {
+export async function loadPartnerRows(next) {
     const withPaymentDate = await hasPaymentDateColumn(next);
     const paidDate = withPaymentDate
         ? `IFNULL(DATE_FORMAT(pc.payment_date, '%Y-%m-%d 00:00:00'), ${FMT(IST('pc.created_at'))})`

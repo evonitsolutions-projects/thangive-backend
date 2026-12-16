@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController, rmTargetController, vendorController, stockInventoryController, vendorPurchaseController, stockReportsController } from '../controllers/index.js';
+import { brokerAndAdvisorControler, serviceController, PriceController, sectorController, stocksCotrollers, stocksGetController, transactionController, userController, wishlistController,faqController,blogController, partnerController, refundController, dashboardController, shareTransferDashboardController, partnerDashboardController, accountsDashboardController, reportsController, partnerReportsController, panVerificationController, bankVerificationController, cmrVerificationController, cmrDetailsController, thangivBrokerController, rmTargetController, vendorController, stockInventoryController, vendorPurchaseController, stockReportsController, adminDashboardController } from '../controllers/index.js';
 import imageUpload from '../helper/imageUpload.js';
 import auth from '../middlewares/auth.js';
 
@@ -110,6 +110,16 @@ router.post('/refundRequest', auth, forms, refundController.raiseRefundRequest);
 router.post('/refundRequestReview', auth, forms, refundController.reviewRefundRequest);
 router.post('/addRefundDetails', auth, imageUpload, refundController.addRefundDetails);
 router.get('/refundRequests', auth, refundController.getRefundRequests);
+
+// Admin Dashboard APIs: read-only, ADMIN role checked inside from the users table
+router.get('/dashboard/admin/summary', auth, adminDashboardController.adminSummary);
+router.get('/dashboard/admin/open-orders', auth, adminDashboardController.adminOpenOrders);
+router.get('/dashboard/admin/refunds', auth, adminDashboardController.adminRefunds);
+router.get('/dashboard/admin/mark-as-sold', auth, adminDashboardController.adminMarkAsSold);
+router.get('/dashboard/admin/inventory', auth, adminDashboardController.adminInventory);
+router.get('/dashboard/admin/rm-targets', auth, adminDashboardController.adminRmTargets);
+router.get('/dashboard/admin/partner-business', auth, adminDashboardController.adminPartnerBusiness);
+router.get('/dashboard/admin/trend', auth, adminDashboardController.adminTrend);
 
 // Dashboard APIs (RM dashboard; the RM role is checked inside from the users table)
 router.get('/dashboard/rm/overview', auth, dashboardController.rmOverview);

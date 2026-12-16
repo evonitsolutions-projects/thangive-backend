@@ -966,6 +966,7 @@ export const CONTEST_SQL = Object.freeze({
     COUNT_ELIGIBLE,
     VALUE_ELIGIBLE,
     CREATED_IST,
+    BUCKET,
     COMPLETED: `ot.rm_status = 'COMPLETED' AND ot.am_status = 'COMPLETED' AND ot.st_status = 'COMPLETED'`,
     COMPLETION_DATE_IST: `IFNULL(ot.st_datetime, ${CREATED_IST})`,
 });

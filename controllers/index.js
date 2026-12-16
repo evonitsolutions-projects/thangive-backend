@@ -27,3 +27,4 @@ export { default as vendorController } from './auth/vendorController.js';
 export { default as stockInventoryController } from './auth/stockInventoryController.js';
 export { default as vendorPurchaseController } from './auth/vendorPurchaseController.js';
 export { default as stockReportsController } from './auth/stockReportsController.js';
+export { default as adminDashboardController } from './auth/adminDashboardController.js';

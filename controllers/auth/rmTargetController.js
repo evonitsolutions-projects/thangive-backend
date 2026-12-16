@@ -101,6 +101,9 @@ function buildLine(rm, year, month, rowsOfRm, achievedMap) {
     };
 }
 
+/* Also used by the Admin dashboard, so it shows the same figures as the RM Targets page. */
+export { loadRms, buildLine };
+
 const rmTargetController = {
     /* ---------------------------------------------------------------
      * GET /admin/rm-targets
