@@ -431,7 +431,8 @@ const adminDashboardController = {
 
         const [users = {}] = await query(
             `SELECT COUNT(*) AS total,
-                    IFNULL(SUM(${IST('created_at')} >= '${w.start}' AND ${IST('created_at')} < '${w.end}'), 0) AS added
+                    IFNULL(SUM(${IST('created_at')} >= '${w.start}' AND ${IST('created_at')} < '${w.end}'), 0) AS added,
+                    IFNULL(SUM(IFNULL(assign_to, 0) = 0), 0) AS unassigned
              FROM users WHERE user_type = 'user' AND is_deleted = 0 AND is_verified = 1`
         );
         // same rule as the Partner Requests page: any KYC document or the agreement not yet Verified
@@ -441,7 +442,8 @@ const adminDashboardController = {
                         OR COALESCE(f.pan_status, '') <> 'Verified'
                         OR COALESCE(f.cmr_status, '') <> 'Verified'
                         OR COALESCE(f.stamp_signature_status, '') <> 'Verified'
-                        OR COALESCE(f.franchise_status, '') <> 'Verified' THEN u.user_id END) AS kyc_pending
+                        OR COALESCE(f.franchise_status, '') <> 'Verified' THEN u.user_id END) AS kyc_pending,
+                    COUNT(DISTINCT CASE WHEN IFNULL(COALESCE(u.partner_rm_id, u.assign_to), 0) = 0 THEN u.user_id END) AS unassigned
              FROM users u
              LEFT JOIN partner_financial_details f ON f.user_id = u.user_id AND IFNULL(f.is_deleted, 0) = 0
              WHERE u.user_type = 'PARTNER' AND u.is_deleted = 0 AND u.is_verified = 1`
@@ -470,7 +472,10 @@ const adminDashboardController = {
                 share_percentage: percent(partner.totals.total, business.total),
                 commission: partner.totals.commission,
             },
-            users: { total: num(users.total), new: num(users.added), partners: num(partners.total) },
+            users: {
+                total: num(users.total), new: num(users.added), partners: num(partners.total),
+                unassigned: num(users.unassigned), unassigned_partners: num(partners.unassigned),
+            },
             actions: {
                 mark_as_sold_pending: soldPending,
                 daily_price: { updated: price.last_date === today, last_date: price.last_date || null },

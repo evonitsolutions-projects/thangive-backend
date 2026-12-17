@@ -6,6 +6,7 @@ import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 import { sqlStr, likeStr } from './reportsController.js';
+import { sectorName, prospectSectorNames } from '../../helper/sectorSearch.js';
 
 /*
  * Partner Main Reports (Partner dashboard). Six reports, each with
@@ -126,7 +127,7 @@ DEFS.orders = {
         END AS order_status`,
     dateExpr: CREATED_IST,
     scope: (P) => `ot.addedPartnerID = ${P}`,
-    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name'],
+    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', sectorName('sd')],
     filters: (f) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
         f.order_status === 'closed' && CLOSED,
@@ -173,8 +174,8 @@ DEFS.prospects = {
     dateExpr: `TIMESTAMP(COALESCE(pr.lead_creation_date, DATE(pr.created_at)))`,
     // Only real Prospects (lead type Prospects); New Lead, Converted and NULL are excluded everywhere.
     scope: (P) => `pr.user_id = ${P} AND pr.is_deleted = 0 AND pr.lead_type = 'Prospects'`,
-    search: ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES],
-    searchFn: (has) => ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES, ...(has.custom_id ? ['pr.prospect_custom_id'] : [])],
+    search: ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES, prospectSectorNames('pr')],
+    searchFn: (has) => ['pr.client_firm_name', 'pr.email', 'pr.phone', PR_STOCK_NAMES, prospectSectorNames('pr'), ...(has.custom_id ? ['pr.prospect_custom_id'] : [])],
     filters: (f) => [
         f.lead_status && `pr.lead_status = ${sqlStr(f.lead_status)}`,
     ],

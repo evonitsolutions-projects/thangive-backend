@@ -5,6 +5,7 @@ import ownership from '../../helper/ownership.js';
 import withTransaction from '../../helper/withTransaction.js';
 import inv from '../../helper/stockInventoryHelper.js';
 import vp from '../../helper/vendorPurchaseHelper.js';
+import { sectorName } from '../../helper/sectorSearch.js';
 
 /*
  * Vendor Stock Purchase (Phase 4), ADMIN only (role from users.user_type, never from the request).
@@ -65,7 +66,7 @@ const vendorPurchaseController = {
             if (value.to_date) where.push(`v.txn_date <= ${inv.sqlStr(value.to_date)}`);
             if (value.search) {
                 const like = inv.likeStr(clean(value.search));
-                where.push(`(v.vst_custom_id LIKE ${like} OR vd.vendor_name LIKE ${like} OR s.company_name LIKE ${like} OR s.script_name LIKE ${like})`);
+                where.push(`(v.vst_custom_id LIKE ${like} OR vd.vendor_name LIKE ${like} OR s.company_name LIKE ${like} OR s.script_name LIKE ${like} OR ${sectorName('s')} LIKE ${like})`);
             }
             const cond = `WHERE ${where.join(' AND ')}`;
             const join = `FROM vendor_stock_transactions v LEFT JOIN vendors vd ON vd.vendor_id = v.vendor_id LEFT JOIN stock_details s ON s.stock_details_id = v.stock_details_id`;

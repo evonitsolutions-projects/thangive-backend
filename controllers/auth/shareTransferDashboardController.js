@@ -2,6 +2,7 @@ import Joi from 'joi';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { sectorName } from '../../helper/sectorSearch.js';
 
 /*
  * ST (Share Transfer) Dashboard APIs (all under /dashboard/st/*, token + ST role required).
@@ -90,9 +91,10 @@ const pctChange = (cur, prev) => {
 };
 
 /** ST only. The role is read from users.user_type, not from the token or the request. */
-async function requireSt(req, next) {
+// extraRoles: only the summary (the cards) is also open to ADMIN, for the Admin Dashboard overview.
+async function requireSt(req, next, extraRoles = []) {
     const actor = await refundHelper.getActor(req.user?._id, next);
-    if (!actor || actor.user_type !== 'ST') {
+    if (!actor || !['ST', ...extraRoles].includes(actor.user_type)) {
         next(new CustomErrorHandler(403, 'Only an ST user can open the Share Transfer dashboard'));
         return null;
     }
@@ -200,7 +202,7 @@ const dashboardController = {
      * --------------------------------------------------------------- */
     async stSummary(req, res, next) {
         try {
-            const st = await requireSt(req, next);
+            const st = await requireSt(req, next, ['ADMIN']);
             if (!st) return;
             const { error, value } = periodSchema.validate(req.query);
             if (error) return next(error);
@@ -352,7 +354,8 @@ const dashboardController = {
                 .replace(/[%_]/g, (m) => `\\${m}`)
                 .trim();
             if (term) {
-                searchCond = ` AND (x.order_custom_id LIKE '%${term}%' OR x.client_name LIKE '%${term}%' OR x.company_name LIKE '%${term}%')`;
+                searchCond = ` AND (x.order_custom_id LIKE '%${term}%' OR x.client_name LIKE '%${term}%' OR x.company_name LIKE '%${term}%'
+                    OR EXISTS (SELECT 1 FROM stock_details sx WHERE sx.company_name = x.company_name AND ${sectorName('sx')} LIKE '%${term}%'))`;
             }
             const where = `${dirCond} AND (x.state = 'PENDING' OR (x.ref_dt IS NOT NULL${rangeCond('x.ref_dt', w.start, w.end)}))${searchCond}`;
 

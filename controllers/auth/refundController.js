@@ -3,6 +3,7 @@ import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from "../../service/index.js";
 import paginationQuery from '../../helper/paginationQuery.js';
 import refundHelper from '../../helper/refundHelper.js';
+import { sectorName } from '../../helper/sectorSearch.js';
 
 /*
  * Refund & Cancellation (BUY orders only).
@@ -385,7 +386,7 @@ const refundController = {
             if (value.searchUser) {
                 cond += ` AND CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name) LIKE '%${String(value.searchUser).replace(/['\\]/g, '')}%'`;
             }
-            if (value.company_name) cond += ` AND st.company_name LIKE '%${String(value.company_name).replace(/['\\]/g, '')}%'`;
+            if (value.company_name) cond += ` AND (st.company_name LIKE '%${String(value.company_name).replace(/['\\]/g, '')}%' OR ${sectorName('st')} LIKE '%${String(value.company_name).replace(/['\\]/g, '')}%')`;
             if (value.broker_id) cond += ` AND ot.broker_id = ${value.broker_id}`;
             if (value.advisor_id) cond += ` AND ot.advisor_id = ${value.advisor_id}`;
             if (value.partner_id) cond += ` AND ot.addedPartnerID = ${value.partner_id}`;

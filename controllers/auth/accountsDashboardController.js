@@ -135,9 +135,10 @@ function maskRef(ref) {
 }
 
 /** AM only. The role is read from users.user_type, not from the token or the request. */
-async function requireAm(req, next) {
+// extraRoles: only the summary (the cards) is also open to ADMIN, for the Admin Dashboard overview.
+async function requireAm(req, next, extraRoles = []) {
     const actor = await refundHelper.getActor(req.user?._id, next);
-    if (!actor || actor.user_type !== 'AM') {
+    if (!actor || !['AM', ...extraRoles].includes(actor.user_type)) {
         next(new CustomErrorHandler(403, 'Only an AM can open the Accounts dashboard'));
         return null;
     }
@@ -462,7 +463,7 @@ const accountsDashboardController = {
      * --------------------------------------------------------------- */
     async accountsSummary(req, res, next) {
         try {
-            const am = await requireAm(req, next);
+            const am = await requireAm(req, next, ['ADMIN']);
             if (!am) return;
             const { error, value } = periodSchema.validate(req.query);
             if (error) return next(error);
