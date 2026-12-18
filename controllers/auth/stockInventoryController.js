@@ -4,7 +4,7 @@ import { CustomErrorHandler } from '../../service/index.js';
 import ownership from '../../helper/ownership.js';
 import withTransaction from '../../helper/withTransaction.js';
 import inv from '../../helper/stockInventoryHelper.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 /*
  * Stock Inventory core (Phase 3): the inventory report, opening stock, stock adjustment, availability and
@@ -55,7 +55,7 @@ const stockInventoryController = {
             const where = [`(s.is_deleted IS NULL OR s.is_deleted <> 1)`];
             if (value.search) {
                 const like = inv.likeStr(clean(value.search));
-                where.push(`(s.company_name LIKE ${like} OR s.script_name LIKE ${like} OR ${sectorName('s')} LIKE ${like})`);
+                where.push(`(s.company_name LIKE ${like} OR s.script_name LIKE ${like} OR ${stockClass('s')} LIKE ${like})`);
             }
             const configured = Number((await getData(`SELECT COUNT(*) AS n FROM thangiv_brokers`, next))?.[0]?.n || 0);
             // initialisation status of a stock = how many of the configured accounts have an opening row
@@ -127,7 +127,7 @@ const stockInventoryController = {
             const where = [`(is_deleted IS NULL OR is_deleted <> 1)`];
             if (value.search) {
                 const like = inv.likeStr(clean(value.search));
-                where.push(`(company_name LIKE ${like} OR script_name LIKE ${like} OR ${sectorName('stock_details')} LIKE ${like})`);
+                where.push(`(company_name LIKE ${like} OR script_name LIKE ${like} OR ${stockClass('stock_details')} LIKE ${like})`);
             }
             const rows = await getData(
                 `SELECT stock_details_id, company_name, script_name FROM stock_details

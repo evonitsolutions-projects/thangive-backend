@@ -2,7 +2,7 @@ import Joi from 'joi';
 import { getData, insertData } from '../../config/index.js';
 import { CustomErrorHandler } from "../../service/index.js";
 import paginationQuery from '../../helper/paginationQuery.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 
 const BlogController = {
@@ -350,7 +350,7 @@ const BlogController = {
                         LOWER(b.title) LIKE '%${search}%'
                         OR LOWER(b.keyword) LIKE '%${search}%'
                         OR LOWER(s.company_name) LIKE '%${search}%'
-                        OR LOWER(${sectorName('s')}) LIKE '%${search}%'
+                        OR LOWER(${stockClass('s')}) LIKE '%${search}%'
                     )
                 `;
             }

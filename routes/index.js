@@ -114,6 +114,7 @@ router.get('/refundRequests', auth, refundController.getRefundRequests);
 // Admin Dashboard APIs: read-only, ADMIN role checked inside from the users table
 router.get('/dashboard/admin/summary', auth, adminDashboardController.adminSummary);
 router.get('/dashboard/admin/open-orders', auth, adminDashboardController.adminOpenOrders);
+router.get('/dashboard/admin/partner-orders', auth, adminDashboardController.adminPartnerOrders);
 router.get('/dashboard/admin/refunds', auth, adminDashboardController.adminRefunds);
 router.get('/dashboard/admin/mark-as-sold', auth, adminDashboardController.adminMarkAsSold);
 router.get('/dashboard/admin/inventory', auth, adminDashboardController.adminInventory);

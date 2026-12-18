@@ -4,7 +4,7 @@ import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions, estimatedDeductionRates } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 /*
  * Partner Dashboard APIs (all under /dashboard/partner/*, token + PARTNER role required).
@@ -324,7 +324,7 @@ const dashboardController = {
             // quotes and backslashes are dropped; "%" and "_" are escaped so they match themselves (ids look like TCPL_12)
             const term = String(value.search || '').replace(/[\\'"]/g, '').replace(/[%_]/g, (c) => `\\${c}`).trim();
             const searchCond = term
-                ? ` AND (ot.order_custom_id LIKE '%${term}%' OR ${NAME('u')} LIKE '%${term}%' OR sd.company_name LIKE '%${term}%' OR ${sectorName('sd')} LIKE '%${term}%')`
+                ? ` AND (ot.order_custom_id LIKE '%${term}%' OR ${NAME('u')} LIKE '%${term}%' OR sd.company_name LIKE '%${term}%' OR ${stockClass('sd')} LIKE '%${term}%')`
                 : '';
             const where = `ot.addedPartnerID = ${P}${tabCond}${rangeCond(CREATED_IST, w.start, w.end)}${searchCond}`;
             const from = `FROM order_transactions ot

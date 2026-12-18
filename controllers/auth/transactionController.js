@@ -15,7 +15,7 @@ import thangivAllocation from '../../helper/thangivAllocationHelper.js';
 import invoiceData from '../../helper/invoiceDataHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 import stInventory from '../../helper/stInventoryHelper.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass, sectorName } from '../../helper/sectorSearch.js';
 
 /* Once any payment entry exists, the order's RM price and quantity are locked. */
 const PRICE_QTY_LOCKED = 'A payment entry exists for this order. RM Price and RM Quantity cannot be changed.';
@@ -982,6 +982,7 @@ const transactionController = {
                     bro.broker_name,
                     st.company_name,
                     MAX(${sectorName('st')}) AS sector_name,
+                    MAX(${stockClass('st')}) AS stock_class,
                     sp.prev_price,
                     sp.today_prices AS latest_price,
 
@@ -1072,7 +1073,7 @@ const transactionController = {
                 whereClause += ` AND ot.stock_details_id = ${value.stock_details_id}`;
             }
             if (value.company_name) {
-                whereClause += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${sectorName('st')} LIKE '%${value.company_name}%')`;
+                whereClause += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${stockClass('st')} LIKE '%${value.company_name}%')`;
             }
             if (value.broker_id) {
                 whereClause += ` AND ot.broker_id = ${value.broker_id}`;
@@ -1536,7 +1537,7 @@ const transactionController = {
             }
 
             if (value.company_name) {
-                cond += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${sectorName('st')} LIKE '%${value.company_name}%')`;
+                cond += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${stockClass('st')} LIKE '%${value.company_name}%')`;
             }
 
             if (value.searchUser) {
@@ -2858,7 +2859,7 @@ const transactionController = {
                 cond += `
                     AND (
                         st.company_name LIKE '%${value.search}%'
-                        OR ${sectorName('st')} LIKE '%${value.search}%'
+                        OR ${stockClass('st')} LIKE '%${value.search}%'
                         OR ot.order_id LIKE '%${value.search}%'
                     )
                 `;
@@ -3053,7 +3054,7 @@ const transactionController = {
             }
 
             if (value.company_name) {
-                cond += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${sectorName('st')} LIKE '%${value.company_name}%')`;
+                cond += ` AND (st.company_name LIKE '%${value.company_name}%' OR ${stockClass('st')} LIKE '%${value.company_name}%')`;
             }
             if (value.partner_id) {
                 cond += ` AND ot.addedPartnerID = ${value.partner_id}`;

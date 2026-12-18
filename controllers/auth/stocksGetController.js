@@ -3,7 +3,7 @@ import Joi from 'joi';
 import { getCount, getData, insertData } from '../../config/index.js';
 import { imageUpload, paginationQuery, commonFunction } from '../../helper/index.js';
 import CustomErrorHandler from '../../service/CustomErrorHandler.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 const stocksGetController = {
     // async getStocks(req, res, next) {
@@ -212,7 +212,7 @@ const stocksGetController = {
                 cond += ` AND s.stock_details_id ='${req.query.stock_details_id}'`;
 
             if (req.query.company_name)
-                cond += ` AND (s.company_name LIKE '%${req.query.company_name}%' OR ${sectorName('s')} LIKE '%${req.query.company_name}%')`;
+                cond += ` AND (s.company_name LIKE '%${req.query.company_name}%' OR ${stockClass('s')} LIKE '%${req.query.company_name}%')`;
 
             if (req.query.script_name)
                 cond += ` AND s.script_name LIKE '%${req.query.script_name}%'`;
@@ -276,7 +276,7 @@ const stocksGetController = {
                     isin_no,
                     cmp_logo
                 FROM stock_details
-                WHERE stock_type != 'LISTED' AND is_deleted != 1 AND  (company_name LIKE '%${query}%' OR ${sectorName('stock_details')} LIKE '%${query}%')
+                WHERE stock_type != 'LISTED' AND is_deleted != 1 AND  (company_name LIKE '%${query}%' OR ${stockClass('stock_details')} LIKE '%${query}%')
                 ORDER BY company_name ASC
                 LIMIT 20
             `;
@@ -369,7 +369,7 @@ const stocksGetController = {
                 cond += ` AND s.stock_details_id ='${req.query.stock_details_id}'`;
 
             if (req.query.company_name)
-                cond += ` AND (s.company_name LIKE '%${req.query.company_name}%' OR ${sectorName('s')} LIKE '%${req.query.company_name}%')`;
+                cond += ` AND (s.company_name LIKE '%${req.query.company_name}%' OR ${stockClass('s')} LIKE '%${req.query.company_name}%')`;
 
             if (req.query.script_name)
                 cond += ` AND s.script_name LIKE '%${req.query.script_name}%'`;
@@ -388,7 +388,7 @@ const stocksGetController = {
                     AND (
                         s.company_name LIKE '%${req.query.search}%'
                         OR s.script_name LIKE '%${req.query.search}%'
-                        OR ${sectorName('s')} LIKE '%${req.query.search}%'
+                        OR ${stockClass('s')} LIKE '%${req.query.search}%'
                         OR s.isin_no LIKE '%${req.query.search}%'
                     )
                 `;

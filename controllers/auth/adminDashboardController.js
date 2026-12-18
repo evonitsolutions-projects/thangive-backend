@@ -157,7 +157,7 @@ export function daysOpen(createdIst, now = Date.now()) {
 async function loadOpenOrders(query) {
     const rows = await query(
         `SELECT x.* FROM (
-            SELECT ot.order_id, ot.order_custom_id, ot.transaction_type, ot.quantity, ${VALUE} AS order_value,
+            SELECT ot.order_id, ot.order_custom_id, ot.transaction_type, ot.quantity, ot.price_per_share, ${VALUE} AS order_value,
                    DATE_FORMAT(${S.CREATED_IST}, '%Y-%m-%d %H:%i:%s') AS created_ist,
                    ${NAME('u')} AS client_name, ${NAME('p')} AS partner_name, ${NAME('au')} AS added_name,
                    sd.company_name, ${SOURCE} AS source, ${S.BUCKET} AS bucket
@@ -178,6 +178,7 @@ async function loadOpenOrders(query) {
         company_name: r.company_name || '-',
         transaction_type: r.transaction_type,
         quantity: num(r.quantity),
+        price: num(r.price_per_share),
         value: round2(r.order_value),
         stage: stageLabel(r.bucket, r.transaction_type),
         days_open: daysOpen(r.created_ist),
@@ -486,6 +487,45 @@ const adminDashboardController = {
         };
     }),
 
+    /* Partner Orders (partner_stock_orders) of the current IST month, company-wide: every RM and partner, including unassigned.
+       Same row shape, status buckets and month filter as the RM dashboard section. */
+    adminPartnerOrders: handler({ limit: Joi.number().integer().min(1).max(200).default(15) }, async (value, query) => {
+        const w = periodWindow('month');
+        const inner = `
+            SELECT pso.partener_order_id, pso.added_orderID, pso.order_type, pso.quantity, pso.price, pso.status, pso.created_at,
+                   pp.client_firm_name, sd.company_name,
+                   TRIM(CONCAT_WS(' ', u.first_name, u.middle_name, u.last_name)) AS partner_name
+            FROM partner_stock_orders pso
+            LEFT JOIN partner_prospects pp ON pp.partner_prospect_id = pso.partner_prospect_id
+            LEFT JOIN stock_details sd ON sd.stock_details_id = pso.stock_details_id
+            LEFT JOIN users u ON u.user_id = pso.user_id
+            WHERE CONVERT_TZ(pso.created_at, '+00:00', '+05:30') >= '${w.start}'
+              AND CONVERT_TZ(pso.created_at, '+00:00', '+05:30') < '${w.end}'`;
+        const counts = await query(`SELECT x.status, COUNT(*) AS c FROM (${inner}) x GROUP BY x.status`);
+        const rows = await query(`SELECT x.* FROM (${inner}) x ORDER BY x.created_at DESC, x.partener_order_id DESC LIMIT ${Number(value.limit)}`);
+        const partners = await query(`SELECT COUNT(*) AS c FROM users u WHERE u.user_type = 'PARTNER' AND u.is_deleted = 0 AND u.is_verified = 1`);
+        const buckets = { pending: 0, approved: 0, completed: 0, rejected: 0 };
+        counts.forEach((c) => { const k = String(c.status || '').toLowerCase(); if (k in buckets) buckets[k] = num(c.c); });
+        return {
+            month_label: w.label,
+            assigned_partners: num(partners[0]?.c),
+            total: Object.values(buckets).reduce((a, n) => a + n, 0),
+            buckets,
+            rows: rows.map((r) => ({
+                partener_order_id: r.partener_order_id,
+                order_id: r.added_orderID,
+                partner_name: r.partner_name || '-',
+                client_name: r.client_firm_name || '-',
+                company_name: r.company_name || '-',
+                order_type: String(r.order_type || '').toUpperCase(),
+                quantity: num(r.quantity),
+                order_amount: num(r.quantity) * num(r.price),
+                status: r.status,
+                created_at: r.created_at,
+            })),
+        };
+    }),
+
     adminOpenOrders: handler(
         { source: Joi.string().valid('all', 'rm', 'partner', 'user').default('all'), page: pageKey, per_page: perPageKey(8) },
         async (value, query) => {
@@ -605,18 +645,20 @@ const adminDashboardController = {
         const w = periodWindow('year');
         const data = await query(
             `SELECT MONTH(${completionDateSql()}) AS m, ot.transaction_type AS t,
-                    IFNULL(SUM(${S.VALUE_ELIGIBLE}), 0) AS v
+                    IFNULL(SUM(${S.VALUE_ELIGIBLE}), 0) AS v,
+                    IFNULL(SUM(IF(ot.addedPartnerID IS NOT NULL, ${S.VALUE_ELIGIBLE}, 0)), 0) AS pv
              ${S.FROM_ORDERS}
              WHERE ${BUSINESS_WHERE} AND ${completedIn(w)}
              GROUP BY m, t`
         );
         const now = istNow();
-        const months = MONTHS.slice(0, now.getUTCMonth() + 1).map((label, i) => ({ month: i + 1, label, buy: 0, sell: 0, total: 0 }));
+        const months = MONTHS.slice(0, now.getUTCMonth() + 1).map((label, i) => ({ month: i + 1, label, buy: 0, sell: 0, total: 0, partner: 0 }));
         data.forEach((r) => {
             const m = months[num(r.m) - 1];
             if (!m) return;
             if (r.t === 'BUY') m.buy = round2(r.v);
             else m.sell = round2(r.v);
+            m.partner = round2(m.partner + num(r.pv));
         });
         months.forEach((m) => { m.total = round2(m.buy + m.sell); });
         return { year: now.getUTCFullYear(), months };

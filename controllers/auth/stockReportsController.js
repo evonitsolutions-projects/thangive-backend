@@ -4,7 +4,7 @@ import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import ownership from '../../helper/ownership.js';
 import inv, { sqlStr, likeStr, toUnits, fromUnits } from '../../helper/stockInventoryHelper.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 /*
  * Stock Inventory Report and Stock Transaction Report (Phase 5/6, ADMIN only, read only).
@@ -115,7 +115,7 @@ export async function inventoryRows(f, getDataFn) {
     // every stock is listed (uninitialised ones too); retired stocks are dropped below unless they still hold inventory
     const where = ['1 = 1'];
     if (f.stock_details_id) where.push(`s.stock_details_id = ${Number(f.stock_details_id)}`);
-    if (f.search) where.push(`(s.company_name LIKE ${likeStr(f.search)} OR s.script_name LIKE ${likeStr(f.search)} OR ${sectorName('s')} LIKE ${likeStr(f.search)})`);
+    if (f.search) where.push(`(s.company_name LIKE ${likeStr(f.search)} OR s.script_name LIKE ${likeStr(f.search)} OR ${stockClass('s')} LIKE ${likeStr(f.search)})`);
     const rows = await getDataFn(
         `SELECT s.stock_details_id, s.company_name, s.script_name, s.is_deleted,
                 ${from ? sumIf(`l.txn_date < ${from}`, SIGNED) : `CAST(0 AS CHAR)`} AS before_qty,
@@ -230,7 +230,7 @@ function txWhere(f) {
     const w = ["NOT (l.source_type = 'OPENING' AND l.quantity = 0)"];
     if (f.type && f.type !== 'ALL') w.push(`l.source_type = ${sqlStr(f.type)}`);
     if (f.stock_details_id) w.push(`l.stock_details_id = ${Number(f.stock_details_id)}`);
-    if (f.stock) w.push(`(s.company_name LIKE ${likeStr(f.stock)} OR s.script_name LIKE ${likeStr(f.stock)} OR ${sectorName('s')} LIKE ${likeStr(f.stock)})`);
+    if (f.stock) w.push(`(s.company_name LIKE ${likeStr(f.stock)} OR s.script_name LIKE ${likeStr(f.stock)} OR ${stockClass('s')} LIKE ${likeStr(f.stock)})`);
     if (f.vendor_id) w.push(`((l.party_type = 'VENDOR' AND l.party_id = ${Number(f.vendor_id)}) OR v.vendor_id = ${Number(f.vendor_id)})`);
     if (f.client) w.push(`(l.party_type = 'CLIENT' AND l.party_name LIKE ${likeStr(f.client)})`);
     if (f.broker_type) w.push(`l.broker_type = ${sqlStr(f.broker_type)}`);
@@ -239,7 +239,7 @@ function txWhere(f) {
     if (f.reference) w.push(`COALESCE(l.reference, v.vst_custom_id) LIKE ${likeStr(f.reference)}`);
     if (f.search) {
         const s = likeStr(f.search);
-        w.push(`(COALESCE(l.reference, v.vst_custom_id) LIKE ${s} OR s.company_name LIKE ${s} OR s.script_name LIKE ${s} OR ${sectorName('s')} LIKE ${s} OR COALESCE(l.party_name, vn.vendor_name) LIKE ${s})`);
+        w.push(`(COALESCE(l.reference, v.vst_custom_id) LIKE ${s} OR s.company_name LIKE ${s} OR s.script_name LIKE ${s} OR ${stockClass('s')} LIKE ${s} OR COALESCE(l.party_name, vn.vendor_name) LIKE ${s})`);
     }
     return w.join(' AND ');
 }

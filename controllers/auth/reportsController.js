@@ -5,7 +5,7 @@ import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
-import { sectorName, prospectSectorNames } from '../../helper/sectorSearch.js';
+import { stockClass, prospectSectorNames } from '../../helper/sectorSearch.js';
 
 /*
  * Main Reports (RM, AM and ST dashboards). Nine reports, each with
@@ -205,7 +205,7 @@ DEFS.orders = {
         ot.cancellation_status AS cancellation_status, ot.order_id AS order_transaction_id`,
     dateExpr: CREATED_IST,
     scope: scopeOwner,
-    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', sectorName('sd'), NAME('p')],
+    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', stockClass('sd'), NAME('p')],
     baseWhere: `NOT ((ot.transaction_type = 'BUY' AND ad.advisor_name = 'OTHER') OR (ot.transaction_type = 'SELL' AND ot.markAsSold = 1))`,
     filters: (f, actor) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
@@ -268,7 +268,7 @@ DEFS.otherOrders = {
         CASE WHEN ${CLOSED} THEN 'Cancelled' WHEN ${ALL_DONE} THEN 'Completed' ELSE 'Running' END AS order_status`,
     dateExpr: CREATED_IST,
     scope: scopeOwner,
-    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', sectorName('sd'), NAME('p')],
+    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', stockClass('sd'), NAME('p')],
     baseWhere: `(ot.transaction_type = 'BUY' AND ad.advisor_name = 'OTHER') OR (ot.transaction_type = 'SELL' AND ot.markAsSold = 1)`,
     filters: (f, actor) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
@@ -332,7 +332,7 @@ DEFS.payments = {
     dateExpr: PAY_DATE,
     baseWhere: `ot.rm_status NOT IN ('CANCEL', 'REJECTED')`,
     scope: scopeOwner,
-    search: ['pt.payment_custom_id', 'ot.order_custom_id', NAME('u'), 'sd.company_name', sectorName('sd'), 'pt.transaction_ref'],
+    search: ['pt.payment_custom_id', 'ot.order_custom_id', NAME('u'), 'sd.company_name', stockClass('sd'), 'pt.transaction_ref'],
     filters: (f, actor) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
         f.am_status && `pt.am_status = ${sqlStr(f.am_status)}`,
@@ -392,8 +392,8 @@ DEFS.refunds = {
         ${NAME('rv')} AS reviewed_by_name, ${FMT('rr.reviewed_datetime')} AS reviewed_at, rr.review_remark AS review_remark`,
     dateExpr: 'rr.requested_datetime',
     scope: scopeOwner,
-    search: ['ot.order_custom_id', NAME('u'), 'sd.company_name', sectorName('sd'), 'rr.request_reason'],
-    searchFn: (has) => ['ot.order_custom_id', NAME('u'), 'sd.company_name', sectorName('sd'), 'rr.request_reason', ...(has.request_id ? ['rr.request_id'] : [])],
+    search: ['ot.order_custom_id', NAME('u'), 'sd.company_name', stockClass('sd'), 'rr.request_reason'],
+    searchFn: (has) => ['ot.order_custom_id', NAME('u'), 'sd.company_name', stockClass('sd'), 'rr.request_reason', ...(has.request_id ? ['rr.request_id'] : [])],
     filters: (f, actor) => [f.status && `rr.status = ${sqlStr(f.status)}`, rmFilter(f, actor)],
     orderBy: 'rr.refund_request_id DESC',
     summary: [
@@ -492,7 +492,7 @@ DEFS['share-debit'] = {
     dateExpr: `IFNULL(ot.st_datetime, ${CREATED_IST})`,
     baseWhere: `ot.share_Debit_Invoice IS NOT NULL AND ot.share_Debit_Invoice <> ''`,
     scope: scopeOwner,
-    search: ['ot.share_Debit_Invoice', 'ot.order_custom_id', NAME('u'), 'sd.company_name', sectorName('sd'), 'sd.isin_no'],
+    search: ['ot.share_Debit_Invoice', 'ot.order_custom_id', NAME('u'), 'sd.company_name', stockClass('sd'), 'sd.isin_no'],
     filters: (f, actor) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
         f.broker_id && `ot.broker_id = ${Number(f.broker_id)}`,
@@ -685,10 +685,10 @@ DEFS['refund-transactions'] = {
     dateExpr: REFUND_DATE,
     baseWhere: `rt.status = 'REFUNDED'`,
     scope: scopeOwner,
-    search: ['rt.refund_custom_id', 'ot.order_custom_id', NAME('u'), 'u.user_custum_id', 'sd.company_name', sectorName('sd'), 'rt.transaction_ref'],
+    search: ['rt.refund_custom_id', 'ot.order_custom_id', NAME('u'), 'u.user_custum_id', 'sd.company_name', stockClass('sd'), 'rt.transaction_ref'],
     filters: (f, actor) => [
         f.customer && `(${NAME('u')} LIKE ${likeStr(f.customer)} OR u.user_custum_id LIKE ${likeStr(f.customer)})`,
-        f.stock && `(sd.company_name LIKE ${likeStr(f.stock)} OR sd.script_name LIKE ${likeStr(f.stock)} OR ${sectorName('sd')} LIKE ${likeStr(f.stock)})`,
+        f.stock && `(sd.company_name LIKE ${likeStr(f.stock)} OR sd.script_name LIKE ${likeStr(f.stock)} OR ${stockClass('sd')} LIKE ${likeStr(f.stock)})`,
         f.order_id && `ot.order_custom_id LIKE ${likeStr(f.order_id)}`,
         f.refund_type && `rt.refund_type = ${sqlStr(f.refund_type)}`,
         rmFilter(f, actor),

@@ -2,7 +2,7 @@ import Joi from 'joi';
 import { getData } from '../../config/index.js';
 import { CustomErrorHandler } from '../../service/index.js';
 import refundHelper from '../../helper/refundHelper.js';
-import { sectorName } from '../../helper/sectorSearch.js';
+import { stockClass } from '../../helper/sectorSearch.js';
 
 /*
  * ST (Share Transfer) Dashboard APIs (all under /dashboard/st/*, token + ST role required).
@@ -355,7 +355,7 @@ const dashboardController = {
                 .trim();
             if (term) {
                 searchCond = ` AND (x.order_custom_id LIKE '%${term}%' OR x.client_name LIKE '%${term}%' OR x.company_name LIKE '%${term}%'
-                    OR EXISTS (SELECT 1 FROM stock_details sx WHERE sx.company_name = x.company_name AND ${sectorName('sx')} LIKE '%${term}%'))`;
+                    OR EXISTS (SELECT 1 FROM stock_details sx WHERE sx.company_name = x.company_name AND ${stockClass('sx')} LIKE '%${term}%'))`;
             }
             const where = `${dirCond} AND (x.state = 'PENDING' OR (x.ref_dt IS NOT NULL${rangeCond('x.ref_dt', w.start, w.end)}))${searchCond}`;
 

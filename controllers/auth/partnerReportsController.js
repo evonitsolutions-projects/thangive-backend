@@ -6,7 +6,7 @@ import refundHelper from '../../helper/refundHelper.js';
 import { commissionPerShare, commissionDeductions } from '../../helper/commissionHelper.js';
 import websitePriceHelper from '../../helper/websitePriceHelper.js';
 import { sqlStr, likeStr } from './reportsController.js';
-import { sectorName, prospectSectorNames } from '../../helper/sectorSearch.js';
+import { stockClass, prospectSectorNames } from '../../helper/sectorSearch.js';
 
 /*
  * Partner Main Reports (Partner dashboard). Six reports, each with
@@ -127,7 +127,7 @@ DEFS.orders = {
         END AS order_status`,
     dateExpr: CREATED_IST,
     scope: (P) => `ot.addedPartnerID = ${P}`,
-    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', sectorName('sd')],
+    search: ['ot.order_custom_id', NAME('u'), 'u.username', 'sd.company_name', stockClass('sd')],
     filters: (f) => [
         f.transaction_type && `ot.transaction_type = ${sqlStr(f.transaction_type)}`,
         f.order_status === 'closed' && CLOSED,
