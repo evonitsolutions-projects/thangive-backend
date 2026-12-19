@@ -1,0 +1,100 @@
+name: Deploy Backend (Production)
+
+# Production deployment, MANUAL ONLY (workflow_dispatch). Never runs on push or pull request.
+# Deploys the exact commit that was deployed and tested on staging.
+# The server's restricted SSH key runs /usr/local/bin/thangiv-prod-backend-ssh.sh, which hands the
+# supplied SHA to /usr/local/bin/deploy-thangiv-prod-backend.sh. Only the validated SHA is sent here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Exact 40-character commit SHA deployed and tested on staging"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One production deployment at a time; a newer run waits instead of interrupting a running one.
+concurrency:
+  group: deploy-backend-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Allow main branch only
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production deployment is allowed only from main (got ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - name: Validate commit SHA
+        env:
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${INPUT_COMMIT_SHA}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::commit_sha must be exactly 40 lowercase hexadecimal characters."
+            exit 1
+          fi
+          echo "COMMIT_SHA=${INPUT_COMMIT_SHA}" >> "${GITHUB_ENV}"
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_PRIVATE_KEY}" ] || [ -z "${SSH_KNOWN_HOSTS}" ]; then
+            echo "::error::PROD_SSH_PRIVATE_KEY or PROD_SSH_KNOWN_HOSTS secret is missing."
+            exit 1
+          fi
+          SSH_DIR="${RUNNER_TEMP}/prod-deploy-ssh"
+          install -d -m 700 "${SSH_DIR}"
+          umask 077
+          printf '%s\n' "${SSH_PRIVATE_KEY}" > "${SSH_DIR}/id_deploy"
+          printf '%s\n' "${SSH_KNOWN_HOSTS}" > "${SSH_DIR}/known_hosts"
+          chmod 600 "${SSH_DIR}/id_deploy" "${SSH_DIR}/known_hosts"
+          echo "SSH_DIR=${SSH_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Run production deployment
+        env:
+          SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ]; then
+            echo "::error::PROD_SSH_HOST or PROD_SSH_USER secret is missing."
+            exit 1
+          fi
+          # The only remote command is the validated SHA; the server's forced command decides what runs.
+          ssh \
+            -i "${SSH_DIR}/id_deploy" \
+            -p "${SSH_PORT:-22}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=30 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=4 \
+            "${SSH_USER}@${SSH_HOST}" \
+            "${COMMIT_SHA}"
+          # ssh returns the remote exit code; with set -e a failure fails this step and the workflow.
+
+      - name: Remove SSH credentials
+        if: always()
+        run: |
+          if [ -n "${SSH_DIR:-}" ]; then
+            rm -rf "${SSH_DIR}"
+          fi
+          rm -rf "${RUNNER_TEMP}/prod-deploy-ssh"
